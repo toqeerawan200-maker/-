@@ -1,0 +1,6 @@
+{
+  "name": "الباحث",
+  "description": "Citation-locked Urdu RTL Islamic and academic research workspace connected to Al-Maktaba Al-Shamela and Al-Jami' Al-Kabir with automated audio and video studio generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

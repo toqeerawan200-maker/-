@@ -1,0 +1,132 @@
+package com.example.data.model
+
+import com.squareup.moshi.JsonClass
+
+enum class LibrarySource(
+    val id: String,
+    val urduName: String,
+    val arabicName: String,
+    val endpointLabel: String
+) {
+    SHAMELA(
+        id = "shamela",
+        urduName = "مکتبہ شاملہ",
+        arabicName = "المكتبة الشاملة",
+        endpointLabel = "shamela.ws/index-v4"
+    ),
+    AL_JAMI(
+        id = "al_jami",
+        urduName = "الجامع الکبیر",
+        arabicName = "الجامع الكبير",
+        endpointLabel = "jami-kabir.org/api"
+    ),
+    ARCHIVES(
+        id = "archives",
+        urduName = "متصل علمی ذخائر",
+        arabicName = "المستودعات العلمية",
+        endpointLabel = "turath.io/archive"
+    ),
+    GOOGLE_GROUNDING(
+        id = "google_grounding",
+        urduName = "گوگل سرچ گراؤنڈنگ",
+        arabicName = "المصادر الموثقة على الويب",
+        endpointLabel = "google.search/grounding"
+    );
+
+    companion object {
+        fun fromId(id: String): LibrarySource = entries.firstOrNull { it.id == id } ?: SHAMELA
+    }
+}
+
+enum class BookCategory(val id: String, val urduName: String) {
+    TAFSIR("tafsir", "تفسیر"),
+    HADITH("hadith", "حدیث"),
+    FIQH("fiqh", "فقہ"),
+    TARIKH("tarikh", "تاریخ"),
+    LUGHAT("lughat", "لغت");
+
+    companion object {
+        fun fromId(id: String): BookCategory = entries.firstOrNull { it.id == id } ?: HADITH
+    }
+}
+
+@JsonClass(generateAdapter = true)
+data class CorpusRecordDto(
+    val id: String,
+    val sourceId: String,
+    val categoryId: String,
+    val schoolOfThought: String,
+    val bookTitle: String,
+    val author: String,
+    val volumeAndPage: String,
+    val arabicSnippet: String,
+    val urduTranslation: String,
+    val keywords: List<String>
+)
+
+data class LibraryPassage(
+    val id: String,
+    val source: LibrarySource,
+    val category: BookCategory,
+    val schoolOfThought: String,
+    val bookTitle: String,
+    val author: String,
+    val volumeAndPage: String,
+    val arabicSnippet: String,
+    val urduTranslation: String,
+    val keywords: List<String>,
+    val relevanceScore: Double = 0.0,
+    val sourceUrl: String? = null
+)
+
+data class GroundingWebLink(
+    val title: String,
+    val uri: String
+)
+
+data class CitationClaim(
+    val citationNumber: Int,
+    val urduParagraph: String,
+    val passage: LibraryPassage
+)
+
+data class ConnectorStatus(
+    val source: LibrarySource,
+    val isConnected: Boolean,
+    val indexedCount: Int,
+    val modeLabel: String
+)
+
+data class ResearchResult(
+    val query: String,
+    val isFound: Boolean,
+    val refusalMessage: String? = null,
+    val claims: List<CitationClaim> = emptyList(),
+    val groupedByBook: Map<String, List<LibraryPassage>> = emptyMap(),
+    val groupedBySchool: Map<String, List<LibraryPassage>> = emptyMap(),
+    val checkedSources: List<LibrarySource> = emptyList(),
+    val invokedMcpTools: List<String> = emptyList(),
+    val webSearchQueries: List<String> = emptyList(),
+    val groundingWebLinks: List<GroundingWebLink> = emptyList(),
+    val modelUsed: String = "gemini-4-hydrogen",
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+data class SamplePrompt(
+    val id: String,
+    val titleUrdu: String,
+    val queryText: String,
+    val category: BookCategory,
+    val sourceHint: String
+)
+
+data class SearchFilters(
+    val selectedSources: Set<LibrarySource> = emptySet(),
+    val selectedCategory: BookCategory? = null,
+    val selectedAuthor: String? = null
+) {
+    val activeFilterCount: Int
+        get() = selectedSources.size +
+            (if (selectedCategory != null) 1 else 0) +
+            (if (!selectedAuthor.isNullOrBlank()) 1 else 0)
+}

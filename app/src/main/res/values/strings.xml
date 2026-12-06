@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">الباحث</string>
+    <string name="app_subtitle">تحقیقی و علمی لائبریری اسسٹنٹ</string>
+    <string name="search_hint">علمی سوال اردو یا عربی میں درج کریں…</string>
+    <string name="search_button">تحقیق کریں</string>
+    <string name="fetching_status">مکتبہ شاملہ اور الجامع الکبیر سے حوالہ جات تلاش کیے جا رہے ہیں…</string>
+    <string name="strict_refusal">متصل لائبریریوں (مکتبہ شاملہ / الجامع الکبیر) میں اس موضوع پر براہِ راست حوالہ نہیں ملا</string>
+    <string name="firebase_notice">نوٹ: کلاؤڈ AI تجزیہ کے لیے Firebase فعال کرنا ضروری ہے — فی الحال تصدیق شدہ لائبریری حوالہ جات اور نمونہ خلاصہ دکھایا جا رہا ہے۔</string>
+    <string name="generate_audio">آڈیو تیار کریں</string>
+    <string name="generate_video">ویڈیو بنائیں</string>
+</resources>
