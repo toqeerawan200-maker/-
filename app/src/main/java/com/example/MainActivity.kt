@@ -68,6 +68,7 @@ import com.example.ui.theme.AlBahethTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             AlBahethTheme {

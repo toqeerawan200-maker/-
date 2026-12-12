@@ -3,7 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import android.net.Uri
 import com.example.data.ai.AiRepository
-import com.example.data.ai.GeminiDirectAiRepository
+import com.example.data.ai.FirebaseAiSynthesisRepository
 import com.example.data.local.McpServerEntity
 import com.example.data.local.PassageEntity
 import com.example.data.local.ResearchHistoryEntity
@@ -33,7 +33,7 @@ import java.util.UUID
 class ResearchRepository(
     private val context: Context,
     private val database: ScholarlyDatabase = ScholarlyDatabase.getInstance(context),
-    val aiRepository: AiRepository = GeminiDirectAiRepository()
+    val aiRepository: AiRepository = FirebaseAiSynthesisRepository()
 ) {
     private val dao = database.scholarlyDao()
     private val mcpClient = McpClient()

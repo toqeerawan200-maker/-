@@ -119,36 +119,34 @@ class AudioNarrationManager(
 
         generationJob = scope.launch {
             val combinedScript = segments.joinToString(separator = " ۔ ") { it.textToSpeak }
-            if (aiRepository.hasConfiguredApiKey()) {
-                val pcmResult = aiRepository.synthesizeTtsPcm(combinedScript)
-                pcmResult.fold(
-                    onSuccess = { pcmBytes ->
-                        val studioDir = File(context.filesDir, "studio").apply { mkdirs() }
-                        val wavFile = File(studioDir, "gemini_narration_${System.currentTimeMillis()}.wav")
-                        withContext(Dispatchers.IO) {
-                            writePcmAsWav(pcmBytes, wavFile, sampleRate = 24000)
-                        }
-                        generatedWavFile = wavFile
-                        _state.value = _state.value.copy(
-                            isGeneratingAudio = false,
-                            isReady = true,
-                            usingGeminiTts = true,
-                            errorMessage = null,
-                            statusNote = "لائیو Gemini TTS اردو آواز تیار ہے"
-                        )
-                        if (autoPlay) {
-                            playWavFile(wavFile)
-                        }
-                        return@launch
-                    },
-                    onFailure = { err ->
-                        Log.w(TAG, "Gemini TTS failed, falling back to Android TextToSpeech", err)
-                        _state.value = _state.value.copy(
-                            statusNote = "ڈیوائس TTS پر منتقل کیا جا رہا ہے (${err.localizedMessage ?: "نیٹ ورک"})…"
-                        )
+            val pcmResult = aiRepository.synthesizeTtsPcm(combinedScript)
+            pcmResult.fold(
+                onSuccess = { pcmBytes ->
+                    val studioDir = File(context.filesDir, "studio").apply { mkdirs() }
+                    val wavFile = File(studioDir, "gemini_narration_${System.currentTimeMillis()}.wav")
+                    withContext(Dispatchers.IO) {
+                        writePcmAsWav(pcmBytes, wavFile, sampleRate = 24000)
                     }
-                )
-            }
+                    generatedWavFile = wavFile
+                    _state.value = _state.value.copy(
+                        isGeneratingAudio = false,
+                        isReady = true,
+                        usingGeminiTts = true,
+                        errorMessage = null,
+                        statusNote = "لائیو Firebase AI Gemini TTS اردو آواز تیار ہے"
+                    )
+                    if (autoPlay) {
+                        playWavFile(wavFile)
+                    }
+                    return@launch
+                },
+                onFailure = { err ->
+                    Log.w(TAG, "Gemini TTS failed, falling back to Android TextToSpeech", err)
+                    _state.value = _state.value.copy(
+                        statusNote = "ڈیوائس TTS پر منتقل کیا جا رہا ہے (${err.localizedMessage ?: "نیٹ ورک"})…"
+                    )
+                }
+            )
 
             // Fallback to native Android TextToSpeech engine
             ensureDeviceTtsInitialized { success ->
@@ -419,7 +417,7 @@ class AudioNarrationManager(
             if (!synthesizedViaTts || !outFile.exists() || outFile.length() < 128L) {
                 _state.value = _state.value.copy(
                     isExporting = false,
-                    statusNote = "آڈیو فائل محفوظ کرنے کے لیے GEMINI_API_KEY یا ڈیوائس TTS وائس درکار ہے۔"
+                    statusNote = "آڈیو فائل محفوظ کرنے کے لیے Firebase AI یا ڈیوائس TTS وائس درکار ہے۔"
                 )
                 return@withContext Result.failure(IllegalStateException("کوئی آڈیو انجن دستیاب نہیں"))
             }

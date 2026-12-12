@@ -1,25 +1,49 @@
 package com.example.data.ai
 
-import android.util.Base64
 import android.util.Log
-import com.example.BuildConfig
 import com.example.data.mcp.McpToolExecutor
-import com.example.data.model.BookCategory
 import com.example.data.model.CitationClaim
 import com.example.data.model.LibraryPassage
-import com.example.data.model.LibrarySource
 import com.example.data.model.SearchFilters
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.FunctionCallPart
+import com.google.firebase.ai.type.FunctionCallingConfig
+import com.google.firebase.ai.type.FunctionDeclaration
+import com.google.firebase.ai.type.FunctionResponsePart
+import com.google.firebase.ai.type.InlineDataPart
+import com.google.firebase.ai.type.PublicPreviewAPI
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.SpeechConfig
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
+import com.google.firebase.ai.type.ToolConfig
+import com.google.firebase.ai.type.Voice
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 data class AiSynthesisOutcome(
     val isFound: Boolean,
@@ -29,8 +53,6 @@ data class AiSynthesisOutcome(
 )
 
 interface AiRepository {
-    fun hasConfiguredApiKey(): Boolean
-
     suspend fun synthesizeWithMcpTools(
         query: String,
         filters: SearchFilters,
@@ -40,41 +62,202 @@ interface AiRepository {
     suspend fun synthesizeTtsPcm(scriptText: String): Result<ByteArray>
 }
 
-class GeminiDirectAiRepository : AiRepository {
+@OptIn(PublicPreviewAPI::class)
+class FirebaseAiSynthesisRepository : AiRepository {
     companion object {
-        private const val TAG = "GeminiDirectAiRepo"
-        private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+        private const val TAG = "FirebaseAiSynthRepo"
         private const val PRIMARY_MODEL = "gemini-4-hydrogen"
         private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-        private const val TTS_PRIMARY_MODEL = "gemini-3.8-flash-tts"
-        private const val TTS_FALLBACK_MODEL = "gemini-3.8-flash-lite-tts"
-        private const val PRIMARY_TIMEOUT_MS = 28_000L
-        private const val FALLBACK_TIMEOUT_MS = 32_000L
+        private const val TTS_PRIMARY_MODEL = "gemini-3.1-flash-tts-preview"
+        private const val TTS_FALLBACK_MODEL = "gemini-3.8-flash-tts"
+        private const val PRIMARY_TIMEOUT_MS = 25_000L
+        private const val FALLBACK_TIMEOUT_MS = 35_000L
         private const val MAX_TOOL_ROUNDS = 4
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource exhausted",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "deadline exceeded"
+        )
     }
 
-    private val client by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(35, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
-            .build()
-    }
-
-    override fun hasConfiguredApiKey(): Boolean {
-        val key = BuildConfig.GEMINI_API_KEY.trim()
-        return key.isNotEmpty() && key != "MY_GEMINI_API_KEY"
-    }
-
-    private fun requireApiKey(): String {
-        val key = BuildConfig.GEMINI_API_KEY.trim()
-        if (key.isEmpty() || key == "MY_GEMINI_API_KEY") {
-            throw IllegalStateException(
-                "براہِ کرم AI Studio کے Secrets پینل میں GEMINI_API_KEY شامل کریں تاکہ لائیو Gemini API اور MCP ٹولز کام کر سکیں۔"
-            )
+    private val systemInstructionText = """
+        آپ "الباحث" نامی ایک انتہائی محتاط، حوالہ لاک (Citation-Locked) اسلامی و علمی ریسرچ اسسٹنٹ ہیں۔
+        آپ کا تمام انحصار صرف MCP (Model Context Protocol) ٹولز کے ذریعے ملنے والے نصوص پر ہے:
+        1. ہر سوال کا جواب دینے سے پہلے لازماً `search_aljami` (الجامع الکبیر — بنیادی ڈیفالٹ ماخذ) اور ضرورت کے مطابق `search_connected_libraries` اور `get_aljami_reference` ٹولز کال کریں۔
+        2. صرف وہی معلومات بیان کریں جو MCP ٹولز کے جواب میں موجود ہوں۔ اپنے ذہن یا عمومی یادداشت سے کوئی کتاب، جلد، صفحہ نمبر یا عربی عبارت ہرگز شامل نہ کریں۔
+        3. اگر MCP ٹولز سے کوئی مماثل حوالہ نہ ملے (`total_matches: 0`) تو جواب میں `found: false` رکھیں۔
+        4. آخری جواب خالص JSON فارمیٹ میں (بغیر markdown یا تمہید کے) اس ڈھانچے پر دیں:
+        {
+          "found": true,
+          "claims": [
+            {
+              "reference_id": "MCP ٹول سے ملنے والا reference_id",
+              "urduParagraph": "مستند اردو علمی خلاصہ [1]",
+              "bookTitle": "کتاب کا صحیح نام",
+              "author": "مصنف کا نام",
+              "volumeAndPage": "جلد و صفحہ نمبر",
+              "arabicSnippet": "اصل عربی عبارت مع حرکات",
+              "urduTranslation": "اردو ترجمہ",
+              "sourceId": "al_jami | shamela | archives",
+              "categoryId": "tafsir | hadith | fiqh | tarikh | lughat",
+              "schoolOfThought": "مکتبِ فکر"
+            }
+          ]
         }
-        return key
+    """.trimIndent()
+
+    private val mcpTool: Tool by lazy {
+        Tool.functionDeclarations(
+            listOf(
+                FunctionDeclaration(
+                    name = "search_aljami",
+                    description = "Search books, chapters, and exact Arabic/Urdu text snippets inside Al-Jami' (الجامع الکبیر), the primary default Islamic library MCP source.",
+                    parameters = mapOf(
+                        "query" to Schema.string(description = "Search query in Urdu or Arabic"),
+                        "category" to Schema.string(description = "Optional category: tafsir, hadith, fiqh, tarikh, lughat"),
+                        "author" to Schema.string(description = "Optional author name filter")
+                    ),
+                    optionalParameters = listOf("category", "author")
+                ),
+                FunctionDeclaration(
+                    name = "get_aljami_reference",
+                    description = "Fetch full page context, volume, author, and metadata from Al-Jami' for a given reference_id or book_title.",
+                    parameters = mapOf(
+                        "reference_id" to Schema.string(description = "Exact reference_id returned by search_aljami"),
+                        "book_title" to Schema.string(description = "Book title to fetch full reference details")
+                    ),
+                    optionalParameters = listOf("reference_id", "book_title")
+                ),
+                FunctionDeclaration(
+                    name = "search_connected_libraries",
+                    description = "Query additional connected MCP library servers simultaneously (Shamela, Hadith, Tafsir, and custom user MCP servers).",
+                    parameters = mapOf(
+                        "query" to Schema.string(description = "Search query in Urdu or Arabic"),
+                        "library_filter" to Schema.string(description = "Optional library filter such as shamela or archives")
+                    ),
+                    optionalParameters = listOf("library_filter")
+                )
+            )
+        )
+    }
+
+    private fun buildTextModel(
+        modelName: String,
+        thinkingLevel: ThinkingLevel,
+        forceToolCall: Boolean
+    ): GenerativeModel {
+        val toolConfig = ToolConfig(
+            functionCallingConfig = if (forceToolCall) {
+                FunctionCallingConfig.any(
+                    allowedFunctionNames = listOf(
+                        "search_aljami",
+                        "get_aljami_reference",
+                        "search_connected_libraries"
+                    )
+                )
+            } else {
+                FunctionCallingConfig.auto()
+            }
+        )
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                temperature = 0.15f
+                maxOutputTokens = 4096
+                this.thinkingConfig = thinkingConfig {
+                    this.thinkingLevel = thinkingLevel
+                }
+            },
+            tools = listOf(mcpTool),
+            toolConfig = toolConfig,
+            systemInstruction = content { text(systemInstructionText) }
+        )
+    }
+
+    // gemini-4-hydrogen requires ThinkingLevel.LOW (MINIMAL throws HTTP 400).
+    private val primaryForcedToolModel: GenerativeModel by lazy {
+        buildTextModel(PRIMARY_MODEL, ThinkingLevel.LOW, forceToolCall = true)
+    }
+
+    private val fallbackForcedToolModel: GenerativeModel by lazy {
+        buildTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, forceToolCall = true)
+    }
+
+    private val primaryAutoModel: GenerativeModel by lazy {
+        buildTextModel(PRIMARY_MODEL, ThinkingLevel.LOW, forceToolCall = false)
+    }
+
+    private val fallbackAutoModel: GenerativeModel by lazy {
+        buildTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, forceToolCall = false)
+    }
+
+    private val primaryTtsModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = TTS_PRIMARY_MODEL,
+            generationConfig = generationConfig {
+                responseModalities = listOf(ResponseModality.AUDIO)
+                speechConfig = SpeechConfig(voice = Voice("Charon"))
+            }
+        )
+    }
+
+    private val fallbackTtsModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = TTS_FALLBACK_MODEL,
+            generationConfig = generationConfig {
+                responseModalities = listOf(ResponseModality.AUDIO)
+                speechConfig = SpeechConfig(voice = Voice("Charon"))
+            }
+        )
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException || e is IOException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel, String) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) {
+                block(primary, PRIMARY_MODEL)
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary Firebase AI model timed out after ${PRIMARY_TIMEOUT_MS}ms; failing over", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary Firebase AI model hit transient error; failing over to $FALLBACK_MODEL", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) {
+            block(fallback, FALLBACK_MODEL)
+        }
     }
 
     override suspend fun synthesizeWithMcpTools(
@@ -82,21 +265,11 @@ class GeminiDirectAiRepository : AiRepository {
         filters: SearchFilters,
         mcpToolExecutor: McpToolExecutor
     ): AiSynthesisOutcome = withContext(Dispatchers.IO) {
-        val apiKey = requireApiKey()
-
-        val conversationContents = JSONArray().apply {
-            put(
-                JSONObject().apply {
-                    put("role", "user")
-                    put(
-                        "parts",
-                        JSONArray().put(
-                            JSONObject().put("text", buildUserResearchPrompt(query, filters))
-                        )
-                    )
-                }
-            )
-        }
+        val history = mutableListOf(
+            content("user") {
+                text(buildUserResearchPrompt(query, filters))
+            }
+        )
 
         val invokedTools = mutableListOf<String>()
         val collectedPassages = mutableListOf<LibraryPassage>()
@@ -104,79 +277,66 @@ class GeminiDirectAiRepository : AiRepository {
         var finalRawText = ""
 
         for (round in 0 until MAX_TOOL_ROUNDS) {
-            val toolMode = if (round == 0) "ANY" else "AUTO"
-            val (responseJson, modelUsed) = callWithFailover(
-                apiKey = apiKey,
-                contents = conversationContents,
-                toolMode = toolMode
-            )
-            lastUsedModel = modelUsed
-
-            val candidate = responseJson.optJSONArray("candidates")?.optJSONObject(0)
-            val contentObj = candidate?.optJSONObject("content")
-            val parts = contentObj?.optJSONArray("parts") ?: JSONArray()
-
-            val functionCalls = mutableListOf<JSONObject>()
-            val textBuilder = StringBuilder()
-
-            for (i in 0 until parts.length()) {
-                val part = parts.optJSONObject(i) ?: continue
-                if (part.has("functionCall")) {
-                    functionCalls.add(part.getJSONObject("functionCall"))
-                }
-                val text = part.optString("text")
-                if (text.isNotBlank()) {
-                    textBuilder.append(text)
-                }
+            val (primary, fallback) = if (round == 0) {
+                primaryForcedToolModel to fallbackForcedToolModel
+            } else {
+                primaryAutoModel to fallbackAutoModel
             }
 
+            val roundResult = runWithFallback(primary, fallback) { model, usedName ->
+                val textBuffer = StringBuilder()
+                val functionCalls = mutableListOf<FunctionCallPart>()
+
+                model.generateContentStream(history.toList()).collect { chunk ->
+                    chunk.text?.let { delta ->
+                        if (delta.isNotEmpty()) textBuffer.append(delta)
+                    }
+                    if (chunk.functionCalls.isNotEmpty()) {
+                        functionCalls.addAll(chunk.functionCalls)
+                    }
+                }
+                Triple(textBuffer.toString().trim(), functionCalls.toList(), usedName)
+            }
+
+            lastUsedModel = roundResult.third
+            val functionCalls = roundResult.second
+
             if (functionCalls.isEmpty()) {
-                finalRawText = textBuilder.toString().trim()
+                finalRawText = roundResult.first
                 break
             }
 
-            // Record model's tool-call turn
-            conversationContents.put(
-                JSONObject().apply {
-                    put("role", "model")
-                    put("parts", parts)
+            history.add(
+                content("model") {
+                    functionCalls.forEach { part(it) }
                 }
             )
 
-            // Execute every MCP tool requested by Gemini and feed outputs back
-            val responseParts = JSONArray()
+            val responseParts = mutableListOf<FunctionResponsePart>()
             for (fc in functionCalls) {
-                val toolName = fc.optString("name")
-                val args = fc.optJSONObject("args") ?: JSONObject()
-                invokedTools.add(toolName)
-
+                invokedTools.add(fc.name)
+                val argsMap = jsonArgsToStringMap(fc.args)
                 val outcome = mcpToolExecutor.executeToolCall(
-                    toolName = toolName,
-                    arguments = args,
+                    toolName = fc.name,
+                    arguments = argsMap,
                     filters = filters
                 )
                 collectedPassages.addAll(outcome.retrievedPassages)
 
-                responseParts.put(
-                    JSONObject().apply {
-                        put(
-                            "functionResponse",
-                            JSONObject().apply {
-                                put("name", toolName)
-                                put(
-                                    "response",
-                                    JSONObject().put("result", outcome.toolResult.payloadJson)
-                                )
-                            }
-                        )
-                    }
+                responseParts.add(
+                    FunctionResponsePart(
+                        name = fc.name,
+                        response = JsonObject(
+                            mapOf("result" to JsonPrimitive(outcome.toolResult.payloadJson))
+                        ),
+                        id = fc.id
+                    )
                 )
             }
 
-            conversationContents.put(
-                JSONObject().apply {
-                    put("role", "user")
-                    put("parts", responseParts)
+            history.add(
+                content("function") {
+                    responseParts.forEach { part(it) }
                 }
             )
         }
@@ -203,239 +363,45 @@ class GeminiDirectAiRepository : AiRepository {
     override suspend fun synthesizeTtsPcm(scriptText: String): Result<ByteArray> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val apiKey = requireApiKey()
                 val cleanScript = scriptText.trim().take(3000)
                 if (cleanScript.isEmpty()) {
                     throw IllegalArgumentException("آڈیو اسکرپٹ خالی ہے")
                 }
 
-                try {
-                    withTimeout(PRIMARY_TIMEOUT_MS) {
-                        callGenerateTts(apiKey, TTS_PRIMARY_MODEL, cleanScript)
-                    }
-                } catch (e: Exception) {
-                    if (!isTransientFailure(e)) throw e
-                    Log.w(TAG, "Primary TTS model failed transiently, failing over", e)
-                    withTimeout(FALLBACK_TIMEOUT_MS) {
-                        callGenerateTts(apiKey, TTS_FALLBACK_MODEL, cleanScript)
-                    }
+                val prompt = "Read the following scholarly Urdu and Arabic research summary clearly, respectfully, and at a steady educational pace:\n\n$cleanScript"
+                val response = runWithFallback(primaryTtsModel, fallbackTtsModel) { model, _ ->
+                    model.generateContent(prompt)
+                }
+
+                val inlineBytes = response.candidates
+                    .firstOrNull()
+                    ?.content
+                    ?.parts
+                    ?.filterIsInstance<InlineDataPart>()
+                    ?.firstOrNull()
+                    ?.inlineData
+
+                if (inlineBytes != null && inlineBytes.isNotEmpty()) {
+                    inlineBytes
+                } else {
+                    throw IOException("Firebase AI TTS نے کوئی آڈیو ڈیٹا واپس نہیں کیا")
                 }
             }
         }
 
-    private suspend fun callWithFailover(
-        apiKey: String,
-        contents: JSONArray,
-        toolMode: String
-    ): Pair<JSONObject, String> {
-        return try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
-                callGeminiWithTools(
-                    apiKey = apiKey,
-                    model = PRIMARY_MODEL,
-                    thinkingLevel = "LOW",
-                    contents = contents,
-                    toolMode = toolMode
-                ) to PRIMARY_MODEL
-            }
-        } catch (e: Exception) {
-            if (!isTransientFailure(e)) throw e
-            Log.w(TAG, "Primary model failed transiently, failing over to $FALLBACK_MODEL", e)
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                callGeminiWithTools(
-                    apiKey = apiKey,
-                    model = FALLBACK_MODEL,
-                    thinkingLevel = "MINIMAL",
-                    contents = contents,
-                    toolMode = toolMode
-                ) to FALLBACK_MODEL
+    private fun jsonArgsToStringMap(args: Map<String, JsonElement>): Map<String, String> =
+        buildMap {
+            args.forEach { (key, value) ->
+                val str = when (value) {
+                    is JsonPrimitive -> value.contentOrNull
+                    is JsonArray -> value.joinToString(" ") { it.jsonPrimitive.contentOrNull.orEmpty() }
+                    else -> value.toString()
+                }
+                if (!str.isNullOrBlank()) {
+                    put(key, str)
+                }
             }
         }
-    }
-
-    private fun callGeminiWithTools(
-        apiKey: String,
-        model: String,
-        thinkingLevel: String,
-        contents: JSONArray,
-        toolMode: String
-    ): JSONObject {
-        val systemText = """
-            آپ "الباحث" نامی ایک انتہائی محتاط، حوالہ لاک (Citation-Locked) اسلامی و علمی ریسرچ اسسٹنٹ ہیں۔
-            آپ کا تمام انحصار صرف MCP (Model Context Protocol) ٹولز کے ذریعے ملنے والے نصوص پر ہے:
-            1. ہر سوال کا جواب دینے سے پہلے لازماً `search_aljami` (الجامع الکبیر — بنیادی ڈیفالٹ ماخذ) اور ضرورت کے مطابق `search_connected_libraries` اور `get_aljami_reference` ٹولز کال کریں۔
-            2. صرف وہی معلومات بیان کریں جو MCP ٹولز کے جواب میں موجود ہوں۔ اپنے ذہن یا عمومی یادداشت سے کوئی کتاب، جلد، صفحہ نمبر یا عربی عبارت ہرگز شامل نہ کریں۔
-            3. اگر MCP ٹولز سے کوئی مماثل حوالہ نہ ملے (`total_matches: 0`) تو جواب میں `found: false` رکھیں۔
-            4. آخری جواب خالص JSON فارمیٹ میں (بغیر markdown یا تمہید کے) اس ڈھانچے پر دیں:
-            {
-              "found": true,
-              "claims": [
-                {
-                  "reference_id": "MCP ٹول سے ملنے والا reference_id",
-                  "urduParagraph": "مستند اردو علمی خلاصہ [1]",
-                  "bookTitle": "کتاب کا صحیح نام",
-                  "author": "مصنف کا نام",
-                  "volumeAndPage": "جلد و صفحہ نمبر",
-                  "arabicSnippet": "اصل عربی عبارت مع حرکات",
-                  "urduTranslation": "اردو ترجمہ",
-                  "sourceId": "al_jami | shamela | archives",
-                  "categoryId": "tafsir | hadith | fiqh | tarikh | lughat",
-                  "schoolOfThought": "مکتبِ فکر"
-                }
-              ]
-            }
-        """.trimIndent()
-
-        val payload = JSONObject().apply {
-            put(
-                "system_instruction",
-                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText)))
-            )
-            put("contents", contents)
-            put("tools", buildMcpFunctionDeclarations())
-            put(
-                "toolConfig",
-                JSONObject().put(
-                    "functionCallingConfig",
-                    JSONObject().put("mode", toolMode)
-                )
-            )
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("temperature", 0.15)
-                    put("maxOutputTokens", 4096)
-                    put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
-                }
-            )
-        }
-
-        val request = Request.Builder()
-            .url("$BASE_URL/$model:generateContent?key=$apiKey")
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        client.newCall(request).execute().use { response ->
-            val bodyString = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw GeminiHttpException(response.code, extractApiError(bodyString, response.code))
-            }
-            return JSONObject(bodyString)
-        }
-    }
-
-    private fun buildMcpFunctionDeclarations(): JSONArray {
-        val searchAlJami = JSONObject().apply {
-            put("name", "search_aljami")
-            put(
-                "description",
-                "Search books, chapters, and exact Arabic/Urdu text snippets inside Al-Jami' (الجامع الکبیر), the primary default Islamic library MCP source."
-            )
-            put(
-                "parameters",
-                JSONObject().apply {
-                    put("type", "OBJECT")
-                    put(
-                        "properties",
-                        JSONObject().apply {
-                            put(
-                                "query",
-                                JSONObject()
-                                    .put("type", "STRING")
-                                    .put("description", "Search query in Urdu or Arabic")
-                            )
-                            put(
-                                "category",
-                                JSONObject()
-                                    .put("type", "STRING")
-                                    .put("description", "Optional category: tafsir, hadith, fiqh, tarikh, lughat")
-                            )
-                            put(
-                                "author",
-                                JSONObject()
-                                    .put("type", "STRING")
-                                    .put("description", "Optional author name filter")
-                            )
-                        }
-                    )
-                    put("required", JSONArray().put("query"))
-                }
-            )
-        }
-
-        val getAlJamiRef = JSONObject().apply {
-            put("name", "get_aljami_reference")
-            put(
-                "description",
-                "Fetch full page context, volume, author, and metadata from Al-Jami' for a given reference_id or book_title."
-            )
-            put(
-                "parameters",
-                JSONObject().apply {
-                    put("type", "OBJECT")
-                    put(
-                        "properties",
-                        JSONObject().apply {
-                            put(
-                                "reference_id",
-                                JSONObject()
-                                    .put("type", "STRING")
-                                    .put("description", "Exact reference_id returned by search_aljami")
-                            )
-                            put(
-                                "book_title",
-                                JSONObject()
-                                    .put("type", "STRING")
-                                    .put("description", "Book title to fetch full reference details")
-                            )
-                        }
-                    )
-                }
-            )
-        }
-
-        val searchConnected = JSONObject().apply {
-            put("name", "search_connected_libraries")
-            put(
-                "description",
-                "Query additional connected MCP library servers simultaneously (Shamela, Hadith, Tafsir, and custom user MCP servers)."
-            )
-            put(
-                "parameters",
-                JSONObject().apply {
-                    put("type", "OBJECT")
-                    put(
-                        "properties",
-                        JSONObject().apply {
-                            put(
-                                "query",
-                                JSONObject()
-                                    .put("type", "STRING")
-                                    .put("description", "Search query in Urdu or Arabic")
-                            )
-                            put(
-                                "library_filter",
-                                JSONObject()
-                                    .put("type", "STRING")
-                                    .put("description", "Optional library filter such as shamela or archives")
-                            )
-                        }
-                    )
-                    put("required", JSONArray().put("query"))
-                }
-            )
-        }
-
-        return JSONArray().put(
-            JSONObject().put(
-                "functionDeclarations",
-                JSONArray()
-                    .put(searchAlJami)
-                    .put(getAlJamiRef)
-                    .put(searchConnected)
-            )
-        )
-    }
 
     private fun buildUserResearchPrompt(query: String, filters: SearchFilters): String {
         val sb = StringBuilder()
@@ -531,70 +497,6 @@ class GeminiDirectAiRepository : AiRepository {
         )
     }
 
-    private fun callGenerateTts(
-        apiKey: String,
-        model: String,
-        scriptText: String
-    ): ByteArray {
-        val prompt = "Read the following scholarly Urdu and Arabic research summary clearly, respectfully, and at a steady educational pace:\n\n$scriptText"
-        val payload = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().apply {
-                        put("role", "user")
-                        put("parts", JSONArray().put(JSONObject().put("text", prompt)))
-                    }
-                )
-            )
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("responseModalities", JSONArray().put("AUDIO"))
-                    put(
-                        "speechConfig",
-                        JSONObject().put(
-                            "voiceConfig",
-                            JSONObject().put(
-                                "prebuiltVoiceConfig",
-                                JSONObject().put("voiceName", "Charon")
-                            )
-                        )
-                    )
-                }
-            )
-        }
-
-        val request = Request.Builder()
-            .url("$BASE_URL/$model:generateContent?key=$apiKey")
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        client.newCall(request).execute().use { response ->
-            val bodyString = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw GeminiHttpException(response.code, extractApiError(bodyString, response.code))
-            }
-            val json = JSONObject(bodyString)
-            val candidates = json.optJSONArray("candidates")
-                ?: throw IOException("TTS response missing candidates")
-            val parts = candidates.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?: throw IOException("TTS response missing content parts")
-
-            for (i in 0 until parts.length()) {
-                val part = parts.optJSONObject(i) ?: continue
-                val inlineData = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
-                val b64 = inlineData?.optString("data").orEmpty()
-                if (b64.isNotEmpty()) {
-                    return Base64.decode(b64, Base64.DEFAULT)
-                }
-            }
-            throw IOException("Gemini TTS نے کوئی آڈیو ڈیٹا واپس نہیں کیا")
-        }
-    }
-
     private fun extractJsonObject(raw: String): JSONObject? {
         val cleaned = raw
             .removePrefix("```json")
@@ -606,30 +508,4 @@ class GeminiDirectAiRepository : AiRepository {
         if (start == -1 || end <= start) return null
         return runCatching { JSONObject(cleaned.substring(start, end + 1)) }.getOrNull()
     }
-
-    private fun extractApiError(body: String, httpCode: Int): String {
-        val parsedMsg = runCatching {
-            JSONObject(body).optJSONObject("error")?.optString("message")
-        }.getOrNull()
-        return if (!parsedMsg.isNullOrBlank()) {
-            "Gemini API ($httpCode): $parsedMsg"
-        } else {
-            "Gemini API کی درخواست ناکام ہو گئی (کوڈ: $httpCode)"
-        }
-    }
-
-    private fun isTransientFailure(e: Exception): Boolean {
-        if (e is kotlinx.coroutines.TimeoutCancellationException || e is IOException) {
-            return true
-        }
-        if (e is GeminiHttpException) {
-            return e.statusCode == 429 || e.statusCode == 503 || e.statusCode == 504
-        }
-        return false
-    }
 }
-
-class GeminiHttpException(
-    val statusCode: Int,
-    override val message: String
-) : Exception(message)

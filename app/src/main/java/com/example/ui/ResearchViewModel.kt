@@ -2,8 +2,11 @@ package com.example.ui
 
 import android.app.Application
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import com.example.data.local.ResearchHistoryEntity
 import com.example.data.mcp.McpServerConfig
 import com.example.data.model.BookCategory
@@ -177,7 +180,15 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
             try {
                 val result = repository.executeResearchQuery(trimmed, _filters.value)
                 _uiState.value = ResearchUiState.ResultReady(result)
+            } catch (e: TimeoutCancellationException) {
+                Log.e("ResearchViewModel", "Firebase AI research query timed out", e)
+                _uiState.value = ResearchUiState.Error(
+                    "لائیو Gemini AI سے جواب موصول ہونے میں وقت زیادہ لگ گیا، براہِ کرم دوبارہ کوشش کریں۔"
+                )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                Log.e("ResearchViewModel", "Research query failed", e)
                 _uiState.value = ResearchUiState.Error(
                     e.localizedMessage ?: "تحقیقی تلاش کے دوران خرابی پیش آئی"
                 )
