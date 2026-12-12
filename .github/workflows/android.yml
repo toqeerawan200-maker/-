@@ -43,7 +43,15 @@ jobs:
           name: Al-Baheth-APK
           path: app/build/outputs/apk/debug/app-debug.apk
 
-
+      - name: Create Release and Upload APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: debug-latest
+          name: Al-Baheth Latest Debug APK
+          files: app/build/outputs/apk/debug/app-debug.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          
 
           
           
