@@ -335,7 +335,7 @@ class FirebaseAiSynthesisRepository : AiRepository {
             }
 
             history.add(
-                content("function") {
+                content("user") {
                     responseParts.forEach { part(it) }
                 }
             )
