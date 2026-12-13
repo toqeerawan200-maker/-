@@ -13,6 +13,8 @@ import com.example.data.local.ScholarlyDao
 import com.example.data.model.LibrarySource
 import com.example.data.reader.BookLibraryRepository
 import com.example.data.update.AppUpdateManager
+import com.example.ui.components.AnswerBlock
+import com.example.ui.components.StructuredAnswerFormatter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
@@ -253,5 +255,82 @@ class AppUpgradeAndReaderTest {
         urlMatches.forEach { url ->
             assertFalse("Bare library URL found in corpus: $url", BookLinkSanitizer.isBareLibraryRootUrl(url))
         }
+    }
+
+    @Test
+    fun `StructuredAnswerFormatter parses headings, bullets, blockquotes and strips raw json fences`() {
+        val raw = """
+            ```json
+            {"found": true, "claims": []}
+            ```
+            ## علمی و تحقیقی خلاصہ
+            اہلِ سنت کا موقف واضح دلائل پر مبنی ہے۔
+
+            ### اہم علمی نکات و دلائل
+            - **توحیدِ باری تعالیٰ**: قرآن و سنت سے ثابت ہے [صحیح البخاری](https://shamela.ws/book/1730/5)
+            > إِنَّمَا الأَعْمَالُ بِالنِّيَّاتِ
+
+            {"found": true, "answer": "trailing"}
+        """.trimIndent()
+
+        val sanitized = StructuredAnswerFormatter.sanitizeAnswerDisplayText(raw)
+        assertFalse(sanitized.contains("\"claims\""))
+        assertFalse(sanitized.contains("\"found\""))
+
+        val blocks = StructuredAnswerFormatter.parseBlocks(raw)
+        assertTrue(blocks.any { it is AnswerBlock.Heading2 && it.text == "علمی و تحقیقی خلاصہ" })
+        assertTrue(blocks.any { it is AnswerBlock.Heading3 && it.text == "اہم علمی نکات و دلائل" })
+        assertTrue(blocks.any { it is AnswerBlock.BulletItem && it.text.contains("https://shamela.ws/book/1730/5") })
+        assertTrue(blocks.any { it is AnswerBlock.BlockQuote && it.text.contains("الأَعْمَالُ") })
+    }
+
+    @Test
+    fun `BookLinkSanitizer extracts page numbers from Shamela, Turath and single-volume citations`() {
+        assertEquals(42, BookLinkSanitizer.extractPageNumberFromUrl("https://shamela.ws/book/1730/42"))
+        assertEquals(88, BookLinkSanitizer.extractPageNumberFromUrl("https://app.turath.io/book/1234/88"))
+        assertEquals(15, BookLinkSanitizer.extractSingleVolumePageNumber("ج 1، ص 15"))
+        assertEquals(null, BookLinkSanitizer.extractSingleVolumePageNumber("ج 3، ص 15"))
+    }
+
+    @Test
+    fun `AppUpdateManager uses preconfigured default GitHub repo when user slug is blank or invalid`() {
+        assertEquals("toqeerawan200-maker/AlBaheth", AppUpdateManager.DEFAULT_REPO_SLUG)
+        assertEquals("toqeerawan200-maker/AlBaheth", AppUpdateManager.resolveEffectiveRepoSlug(""))
+        assertEquals("toqeerawan200-maker/AlBaheth", AppUpdateManager.resolveEffectiveRepoSlug("invalid"))
+        assertEquals(
+            "toqeerawan200-maker/AlBaheth",
+            AppUpdateManager.resolveEffectiveRepoSlug("https://github.com/toqeerawan200-maker/AlBaheth/")
+        )
+    }
+
+    @Test
+    fun `BookLinkSanitizer distinguishes direct book-page URLs from search query URLs`() {
+        assertTrue(BookLinkSanitizer.isSearchQueryUrl("https://shamela.ws/search?term=abc"))
+        assertTrue(BookLinkSanitizer.isSearchQueryUrl("https://aljam3.com/?s=abc"))
+        assertTrue(BookLinkSanitizer.isSearchQueryUrl("https://app.turath.io/?q=abc"))
+        assertFalse(BookLinkSanitizer.hasSpecificBookOrArticlePath("https://shamela.ws/search?term=abc"))
+        assertFalse(BookLinkSanitizer.hasSpecificBookOrArticlePath("https://aljam3.com/"))
+        assertTrue(BookLinkSanitizer.hasSpecificBookOrArticlePath("https://shamela.ws/book/1730"))
+        assertTrue(BookLinkSanitizer.hasSpecificBookOrArticlePath("https://app.turath.io/book/1234/88"))
+        assertTrue(BookLinkSanitizer.hasSpecificBookOrArticlePath("https://aljam3.com/al-majmu/"))
+    }
+
+    @Test
+    fun `StructuredAnswerFormatter strips trailing references section cleanly for unified display`() {
+        val essay = """
+            ## علمی و تحقیقی خلاصہ
+            مستند بیان۔
+
+            ### اہم علمی نکات و دلائل
+            - پہلا نکتہ [1]
+
+            ### مستند کتب کے حوالے اور لنکس
+            1. **صحیح البخاری**
+        """.trimIndent()
+
+        val stripped = StructuredAnswerFormatter.stripTrailingReferencesSection(essay)
+        assertTrue(stripped.contains("## علمی و تحقیقی خلاصہ"))
+        assertTrue(stripped.contains("پہلا نکتہ"))
+        assertFalse(stripped.contains("### مستند کتب کے حوالے اور لنکس"))
     }
 }

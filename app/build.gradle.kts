@@ -20,6 +20,16 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val githubOwner = (project.findProperty("GITHUB_OWNER") as? String)
+      ?.takeIf { it.isNotBlank() }
+      ?: System.getenv("GITHUB_OWNER")?.takeIf { it.isNotBlank() }
+      ?: "toqeerawan200-maker"
+    val githubRepo = (project.findProperty("GITHUB_REPO") as? String)
+      ?.takeIf { it.isNotBlank() }
+      ?: System.getenv("GITHUB_REPO")?.takeIf { it.isNotBlank() }
+      ?: "AlBaheth"
+    buildConfigField("String", "GITHUB_REPO_SLUG", "\"$githubOwner/$githubRepo\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

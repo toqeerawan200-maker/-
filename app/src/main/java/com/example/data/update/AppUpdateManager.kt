@@ -28,7 +28,6 @@ data class GithubReleaseInfo(
 )
 
 sealed interface UpdateCheckResult {
-    data object RepoNotConfigured : UpdateCheckResult
     data class UpToDate(val latest: GithubReleaseInfo?) : UpdateCheckResult
     data class UpdateAvailable(val release: GithubReleaseInfo) : UpdateCheckResult
     data class Error(val message: String) : UpdateCheckResult
@@ -44,6 +43,8 @@ class AppUpdateManager(
     private val context: Context
 ) {
     companion object {
+        const val DEFAULT_REPO_SLUG = BuildConfig.GITHUB_REPO_SLUG
+        const val DEFAULT_RELEASE_TAG = "latest-debug"
         private val SEMANTIC_VERSION_REGEX = Regex("""^[vV]?(\d+(?:\.\d+)*)(?:[-+].*)?$""")
 
         fun parseVersionParts(version: String): List<Int>? {
@@ -79,6 +80,18 @@ class AppUpdateManager(
             }
             return remoteTag.isNotBlank() && !remoteTag.equals(currentVersion, ignoreCase = true)
         }
+
+        fun resolveEffectiveRepoSlug(repoSlug: String? = null): String {
+            val candidate = repoSlug.orEmpty().trim()
+                .removePrefix("https://github.com/")
+                .removePrefix("http://github.com/")
+                .trim('/')
+            return if (candidate.contains('/') && candidate.length >= 3) {
+                candidate
+            } else {
+                DEFAULT_REPO_SLUG
+            }
+        }
     }
 
     private val apiClient get() = AppNetworkClient.fastApiClient
@@ -86,20 +99,14 @@ class AppUpdateManager(
     private val downloadClient get() = AppNetworkClient.downloadClient
 
     suspend fun checkForUpdate(
-        repoSlug: String,
+        repoSlug: String = DEFAULT_REPO_SLUG,
         lastInstalledPublishedAt: String
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
-        val cleanSlug = repoSlug.trim()
-            .removePrefix("https://github.com/")
-            .removePrefix("http://github.com/")
-            .trim('/')
-
-        if (cleanSlug.isBlank() || !cleanSlug.contains('/')) {
-            return@withContext UpdateCheckResult.RepoNotConfigured
-        }
+        val cleanSlug = resolveEffectiveRepoSlug(repoSlug)
 
         try {
             val latestJson = fetchReleaseJson("https://api.github.com/repos/$cleanSlug/releases/latest")
+                ?: fetchReleaseJson("https://api.github.com/repos/$cleanSlug/releases/tags/$DEFAULT_RELEASE_TAG")
                 ?: fetchFirstReleaseFromList("https://api.github.com/repos/$cleanSlug/releases?per_page=1")
 
             if (latestJson == null) {

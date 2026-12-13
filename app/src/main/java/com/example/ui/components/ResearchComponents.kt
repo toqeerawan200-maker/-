@@ -49,7 +49,6 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -756,17 +755,15 @@ fun GroundedResearchResultView(
                         }
                         IconButton(
                             onClick = {
+                                val cleanBody = StructuredAnswerFormatter.stripTrailingReferencesSection(cohesiveEssay)
                                 val fullText = buildString {
-                                    appendLine(cohesiveEssay)
+                                    appendLine(cleanBody)
                                     appendLine()
-                                    appendLine("— مستند مراجع و حوالہ جات —")
-                                    result.claims.forEach { c ->
+                                    appendLine("— ترتیب وار مستند حوالہ جات —")
+                                    result.claims.sortedBy { it.citationNumber }.forEach { c ->
                                         val p = c.passage
-                                        append("[${c.citationNumber}] ${p.bookTitle} (${p.author}، ${p.volumeAndPage})")
-                                        if (!p.sourceUrl.isNullOrBlank()) {
-                                            append(" — ${p.sourceUrl}")
-                                        }
-                                        appendLine()
+                                        val directUrl = BookLinkSanitizer.buildDirectBookQueryUrl(p.source, p.bookTitle, p.sourceUrl)
+                                        appendLine("${c.citationNumber}. ${p.bookTitle} (${p.author}، ${p.volumeAndPage}) — $directUrl")
                                     }
                                 }
                                 clipboard.setText(AnnotatedString(fullText))
@@ -786,13 +783,14 @@ fun GroundedResearchResultView(
 
                 HorizontalDivider(color = GoldHighlight.copy(alpha = 0.45f))
 
-                // Flowing analytical Urdu answer inside the single unified box
-                Text(
-                    text = cohesiveEssay,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        lineHeight = MaterialTheme.typography.bodyLarge.fontSize * 1.75f
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
+                val bodyEssayForDisplay = remember(cohesiveEssay) {
+                    StructuredAnswerFormatter.stripTrailingReferencesSection(cohesiveEssay)
+                }
+
+                // Structured Urdu headings, bullet points, distinctions inside unified card
+                StructuredScholarlyAnswerBody(
+                    markdownText = bodyEssayForDisplay,
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 // Classical Arabic primary texts section within the same unified card
@@ -842,88 +840,128 @@ fun GroundedResearchResultView(
                     }
                 }
 
-                // Unified Bibliography & Direct Verified Links at the bottom of the SAME card
+                // Unified, Ordered Bibliography & Direct Verified Book-Page Links at the end of the answer
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                 Text(
-                    text = "مستند کتب، حوالہ جات اور براہِ راست لنکس",
+                    text = "ترتیب وار مستند حوالہ جات اور متعلقہ لائبریری صفحات",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
 
-                result.claims.forEachIndexed { idx, claim ->
+                val orderedClaims = remember(result.claims) {
+                    result.claims.sortedBy { it.citationNumber }
+                }
+                orderedClaims.forEach { claim ->
                     val p = claim.passage
-                    Column(
+                    val directCitationUrl = remember(p) {
+                        BookLinkSanitizer.buildDirectBookQueryUrl(p.source, p.bookTitle, p.sourceUrl)
+                    }
+                    val compactPath = remember(directCitationUrl) {
+                        BookLinkSanitizer.compactHostPathLabel(directCitationUrl)
+                    }
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .testTag("ordered_citation_card_${claim.citationNumber}"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                     ) {
-                        Text(
-                            text = "[${claim.citationNumber}] ${p.bookTitle} — ${p.author}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.clickable { onCitationClick(claim) }
-                        )
-                        Text(
-                            text = "${p.volumeAndPage} • ${p.schoolOfThought} • ماخذ: ${p.source.urduName}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            AssistChip(
-                                onClick = { onCitationClick(claim) },
-                                modifier = Modifier.testTag("citation_badge_${claim.citationNumber}"),
-                                label = { Text("مکمل حوالہ دیکھیں", style = MaterialTheme.typography.labelMedium) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.AutoStories,
-                                        contentDescription = "حوالہ کی تفصیل",
-                                        modifier = Modifier.size(15.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "${claim.citationNumber}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = p.bookTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
-                                },
-                                colors = AssistChipDefaults.assistChipColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                    labelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            )
-
-                            AssistChip(
-                                onClick = { onOpenInReader(p) },
-                                label = { Text("ریڈر میں کھولیں", style = MaterialTheme.typography.labelMedium) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                        contentDescription = "کتاب ریڈر میں کھولیں",
-                                        modifier = Modifier.size(15.dp)
+                                    Text(
+                                        text = "مصنف: ${p.author}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "حوالہ: ${p.volumeAndPage} • مکتبہ: ${p.source.urduName}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                            )
-
-                            val directCitationUrl = remember(p) {
-                                BookLinkSanitizer.buildDirectBookQueryUrl(p.source, p.bookTitle, p.sourceUrl)
                             }
-                            AssistChip(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(directCitationUrl)))
-                                    }
-                                },
-                                label = { Text("براہِ راست کتاب کھولیں", style = MaterialTheme.typography.labelMedium) },
-                                leadingIcon = {
+
+                            if (BookLinkSanitizer.hasSpecificBookOrArticlePath(directCitationUrl)) {
+                                Text(
+                                    text = compactPath,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(directCitationUrl)))
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("citation_direct_link_${claim.citationNumber}"),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                        contentDescription = "براہِ راست کتاب کھولیں",
-                                        modifier = Modifier.size(15.dp)
+                                        contentDescription = "متعلقہ لائبریری میں کتاب کا صفحہ کھولیں",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "${p.source.urduName} میں کتاب کا صفحہ کھولیں",
+                                        style = MaterialTheme.typography.labelLarge
                                     )
                                 }
-                            )
+
+                                AssistChip(
+                                    onClick = { onCitationClick(claim) },
+                                    modifier = Modifier.testTag("citation_badge_${claim.citationNumber}"),
+                                    label = { Text("تفصیل و عربی عبارت", style = MaterialTheme.typography.labelMedium) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoStories,
+                                            contentDescription = "حوالہ کی تفصیل",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                )
+                            }
                         }
-                    }
-                    if (idx < result.claims.lastIndex) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                     }
                 }
             }

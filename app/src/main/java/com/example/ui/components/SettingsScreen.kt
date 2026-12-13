@@ -36,15 +36,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -72,11 +67,9 @@ fun SettingsScreen(
     onThemeModeChange: (ThemeMode) -> Unit,
     onFontSizeChange: (Float) -> Unit,
     onFontStyleChange: (FontStyleOption) -> Unit,
-    onSaveGithubRepo: (String) -> Unit,
-    onCheckForUpdate: (String?) -> Unit,
+    onCheckForUpdate: () -> Unit,
     onClearCache: () -> Unit
 ) {
-    var repoInput by remember(settings.githubRepoSlug) { mutableStateOf(settings.githubRepoSlug) }
     val arabicFontSp = LocalArabicFontSizeSp.current
 
     LazyColumn(
@@ -331,7 +324,7 @@ fun SettingsScreen(
             }
         }
 
-        // 4. App Version & In-App Update
+        // 4. App Version & Zero-Config Automatic Update
         item(key = "settings_update_card") {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -341,7 +334,7 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "ایپ ورژن اور ان-ایپ اپڈیٹ",
+                        text = "ایپ ورژن اور خودکار اپڈیٹ",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -350,42 +343,41 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Surface(
+                        color = VerifiedBadgeBg,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = VerifiedBadgeText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "خودکار سرکاری اپڈیٹ چینل فعال (کسی دستی سیٹنگ کی ضرورت نہیں)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VerifiedBadgeText
+                            )
+                        }
+                    }
 
-                    OutlinedTextField(
-                        value = repoInput,
-                        onValueChange = { repoInput = it },
-                        label = { Text("GitHub ریپوزٹری (owner/repo)") },
-                        placeholder = { Text("username/al-baheth") },
-                        singleLine = true,
+                    Button(
+                        onClick = onCheckForUpdate,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("settings_repo_input")
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            .height(48.dp)
+                            .testTag("settings_check_update_button")
                     ) {
-                        OutlinedButton(
-                            onClick = { onSaveGithubRepo(repoInput) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("settings_save_repo_button")
-                        ) {
-                            Text("ریپو محفوظ کریں")
-                        }
-                        Button(
-                            onClick = { onCheckForUpdate(repoInput.takeIf { it.isNotBlank() }) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("settings_check_update_button")
-                        ) {
-                            Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Check for Update")
-                        }
+                        Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("نیا ورژن چیک کریں (Check for Update)")
                     }
                 }
             }

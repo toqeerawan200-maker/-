@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -38,7 +39,7 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val fontSizeSp: Float = 16f,
     val fontStyle: FontStyleOption = FontStyleOption.NASKH,
-    val githubRepoSlug: String = "",
+    val githubRepoSlug: String = BuildConfig.GITHUB_REPO_SLUG,
     val lastInstalledReleasePublishedAt: String = ""
 )
 
@@ -64,7 +65,8 @@ class SettingsRepository(private val context: Context) {
                 themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE]),
                 fontSizeSp = (prefs[Keys.FONT_SIZE_SP] ?: 16f).coerceIn(13f, 28f),
                 fontStyle = FontStyleOption.fromId(prefs[Keys.FONT_STYLE]),
-                githubRepoSlug = prefs[Keys.GITHUB_REPO].orEmpty(),
+                githubRepoSlug = prefs[Keys.GITHUB_REPO]?.takeIf { it.isNotBlank() }
+                    ?: BuildConfig.GITHUB_REPO_SLUG,
                 lastInstalledReleasePublishedAt = prefs[Keys.LAST_RELEASE_AT].orEmpty()
             )
         }

@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -46,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,6 +97,7 @@ class MainActivity : ComponentActivity() {
 fun AlBahethApp(
     viewModel: ResearchViewModel = viewModel()
 ) {
+    val context = LocalContext.current
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val queryInput by viewModel.queryInput.collectAsStateWithLifecycle()
     val filters by viewModel.filters.collectAsStateWithLifecycle()
@@ -314,6 +318,13 @@ fun AlBahethApp(
                                     onClearCatalogSearch = viewModel::clearCatalogSearch,
                                     onOpenCatalogHitInReader = viewModel::openCatalogHitInReader,
                                     onOpenBook = { book -> viewModel.openBookReader(book) },
+                                    onOpenBookInLibrary = { book ->
+                                        viewModel.openBookInRespectiveLibrary(book) { resolvedUrl ->
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(resolvedUrl)))
+                                            }
+                                        }
+                                    },
                                     onDeleteBook = viewModel::deleteBook,
                                     onImportBookUri = viewModel::importBookDocument,
                                     onPassageClick = viewModel::openLibraryPassage
@@ -366,7 +377,6 @@ fun AlBahethApp(
                                     onThemeModeChange = viewModel::setThemeMode,
                                     onFontSizeChange = viewModel::setFontSizeSp,
                                     onFontStyleChange = viewModel::setFontStyle,
-                                    onSaveGithubRepo = viewModel::saveGithubRepoSlug,
                                     onCheckForUpdate = viewModel::checkForUpdates,
                                     onClearCache = viewModel::clearCacheAndDownloads
                                 )
@@ -420,11 +430,9 @@ fun AlBahethApp(
 
     UpdateCheckerDialog(
         state = updateDialogState,
-        currentRepoSlug = appSettings.githubRepoSlug,
-        onSaveAndCheckRepo = viewModel::saveRepoAndCheckUpdate,
         onDownloadAndInstall = viewModel::downloadAndInstallUpdate,
         onInstallDownloadedFile = viewModel::installDownloadedApk,
-        onRetryCheck = { viewModel.checkForUpdates() },
+        onRetryCheck = viewModel::checkForUpdates,
         onDismiss = viewModel::dismissUpdateDialog
     )
 }

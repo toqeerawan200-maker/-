@@ -28,6 +28,29 @@ object BookLinkSanitizer {
         return normalized in BARE_HOSTS
     }
 
+    fun isSearchQueryUrl(url: String?): Boolean {
+        val raw = url?.trim()?.lowercase().orEmpty()
+        if (raw.isBlank()) return true
+        return raw.contains("/search?term=") ||
+            raw.contains("/?s=") ||
+            raw.contains("/?q=")
+    }
+
+    fun hasSpecificBookOrArticlePath(url: String?): Boolean {
+        val raw = url?.trim().orEmpty()
+        if (raw.isBlank()) return false
+        return !isBareLibraryRootUrl(raw) && !isSearchQueryUrl(raw)
+    }
+
+    fun compactHostPathLabel(url: String?): String {
+        val raw = url?.trim().orEmpty()
+        if (raw.isBlank()) return ""
+        return raw.removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .trimEnd('/')
+    }
+
     fun cleanCoreBookTitle(bookTitle: String): String {
         return bookTitle
             .replace(Regex("\\([^)]*\\)"), " ")
@@ -74,5 +97,34 @@ object BookLinkSanitizer {
             ?.groupValues
             ?.getOrNull(1)
             ?.toIntOrNull()
+    }
+
+    fun extractPageNumberFromUrl(url: String?): Int? {
+        if (url.isNullOrBlank()) return null
+        val shamelaPage = Regex("""shamela\.ws/book/\d+/(\d+)""", RegexOption.IGNORE_CASE)
+            .find(url)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+        if (shamelaPage != null && shamelaPage > 0) return shamelaPage
+
+        val turathPage = Regex("""(?:app\.)?turath\.io/book/\d+/(\d+)""", RegexOption.IGNORE_CASE)
+            .find(url)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+        return turathPage?.takeIf { it > 0 }
+    }
+
+    fun extractSingleVolumePageNumber(volumeAndPage: String?): Int? {
+        if (volumeAndPage.isNullOrBlank()) return null
+        val volMatch = Regex("""(?:ج|جلد)\s*(\d+)""").find(volumeAndPage)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (volMatch != null && volMatch > 1) return null
+        return Regex("""(?:ص|صفحہ)\s*(\d+)""")
+            .find(volumeAndPage)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
     }
 }

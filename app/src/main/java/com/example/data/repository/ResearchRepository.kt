@@ -257,6 +257,13 @@ class ResearchRepository(
         forceRefresh: Boolean = false
     ): LibraryBookItem = bookLibraryRepository.resolveFullCorpusBookIfNeeded(book, forceRefresh)
 
+    suspend fun upgradeCorpusBookLinksInBackground() {
+        bookLibraryRepository.upgradeCorpusBookLinksInBackground()
+    }
+
+    suspend fun resolveDirectBookUrl(book: LibraryBookItem): String =
+        bookLibraryRepository.resolveDirectBookUrlForBook(book)
+
     suspend fun prepareCatalogHitForReader(hit: CatalogSearchHit): Pair<LibraryBookItem, Int> =
         bookLibraryRepository.prepareCatalogHitForReader(hit)
 
@@ -269,23 +276,10 @@ class ResearchRepository(
         targetWidthPx: Int
     ): Result<Bitmap> = bookLibraryRepository.renderPdfPageBitmap(localFilePath, pageNumber, targetWidthPx)
 
-    suspend fun findBookAndPageForPassage(passage: LibraryPassage): Pair<LibraryBookItem, Int>? =
-        withContext(Dispatchers.IO) {
-            ensureCorpusSynced()
-            if (passage.id.startsWith("userpage_") && passage.id.contains("_p_")) {
-                val bookId = passage.id.substringAfter("userpage_").substringBeforeLast("_p_")
-                val pageNum = passage.id.substringAfterLast("_p_").toIntOrNull() ?: 1
-                val userBook = dao.getBookById(bookId)?.toDomain()
-                if (userBook != null) {
-                    return@withContext userBook to pageNum.coerceIn(1, userBook.totalPages.coerceAtLeast(1))
-                }
-            }
-            val book = bookLibraryRepository.findBookByTitle(passage.bookTitle) ?: return@withContext null
-            val matchingPassages = dao.getAllPassages().filter { it.bookTitle == passage.bookTitle }
-            val idx = matchingPassages.indexOfFirst { it.id == passage.id }
-            val targetPage = if (idx >= 0) (idx + 1).coerceIn(1, book.totalPages.coerceAtLeast(1)) else 1
-            book to targetPage
-        }
+    suspend fun findBookAndPageForPassage(passage: LibraryPassage): Pair<LibraryBookItem, Int> {
+        ensureCorpusSynced()
+        return bookLibraryRepository.preparePassageForReader(passage)
+    }
 
     suspend fun searchOnlineLibraryCatalog(query: String): List<CatalogSearchHit> =
         withContext(Dispatchers.IO) {
@@ -443,20 +437,38 @@ class ResearchRepository(
         val enrichedClaims = synthesis.claims.map { claim ->
             val p = claim.passage
             val rawUrl = p.sourceUrl
-            val finalUrl = if (!rawUrl.isNullOrBlank() && !BookLinkSanitizer.isBareLibraryRootUrl(rawUrl)) {
-                rawUrl
+            val finalUrl = if (BookLinkSanitizer.hasSpecificBookOrArticlePath(rawUrl)) {
+                rawUrl!!
             } else {
                 val resolved = verifiedLinkCache.getOrPut("${p.source.id}:${p.bookTitle}") {
                     when (p.source) {
                         LibrarySource.SHAMELA -> {
-                            val links = shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
-                            links.firstOrNull { (title, _) ->
-                                title.contains(p.bookTitle.take(8)) || p.bookTitle.contains(title.take(8))
-                            }?.second
+                            shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
+                                .firstOrNull { (title, url) ->
+                                    BookLinkSanitizer.hasSpecificBookOrArticlePath(url) &&
+                                        (title.contains(p.bookTitle.take(8)) || p.bookTitle.contains(title.take(8)))
+                                }?.second
+                                ?: turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
                         }
-                        LibrarySource.TURATH -> turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
-                        LibrarySource.AL_JAMI -> alJamiConnector.searchLiveVerifiedLinks(p.bookTitle).firstOrNull()?.second
-                        else -> null
+                        LibrarySource.TURATH -> {
+                            turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
+                                ?: shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
+                                    .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
+                        }
+                        LibrarySource.AL_JAMI -> {
+                            alJamiConnector.searchLiveVerifiedLinks(p.bookTitle)
+                                .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
+                                ?: shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
+                                    .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
+                                ?: turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
+                        }
+                        else -> {
+                            turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
+                                ?: shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
+                                    .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
+                                ?: alJamiConnector.searchLiveVerifiedLinks(p.bookTitle)
+                                    .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
+                        }
                     }
                 }
                 resolved ?: BookLinkSanitizer.buildDirectBookQueryUrl(p.source, p.bookTitle, rawUrl)

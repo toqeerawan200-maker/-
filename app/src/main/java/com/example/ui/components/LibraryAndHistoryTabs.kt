@@ -93,6 +93,7 @@ fun LibrariesCatalogView(
     onClearCatalogSearch: () -> Unit = {},
     onOpenCatalogHitInReader: (CatalogSearchHit) -> Unit = {},
     onOpenBook: (LibraryBookItem) -> Unit,
+    onOpenBookInLibrary: (LibraryBookItem) -> Unit = {},
     onDeleteBook: (LibraryBookItem) -> Unit,
     onImportBookUri: (Uri) -> Unit,
     onPassageClick: (LibraryPassage) -> Unit
@@ -334,12 +335,8 @@ fun LibrariesCatalogView(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            if (isBookHit) {
-                                onOpenCatalogHitInReader(hit)
-                            } else {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(hit.webUrl)))
-                                }
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(hit.webUrl)))
                             }
                         },
                     shape = RoundedCornerShape(14.dp),
@@ -364,36 +361,23 @@ fun LibrariesCatalogView(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (isBookHit) {
-                                Button(
-                                    onClick = { onOpenCatalogHitInReader(hit) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(40.dp)
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("ریڈر میں پڑھیں", maxLines = 1)
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(hit.webUrl)))
                                 }
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(hit.webUrl)))
-                                    }
-                                },
-                                modifier = Modifier
-                                    .let { if (isBookHit) it else it.fillMaxWidth() }
-                                    .height(40.dp)
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (isBookHit) "براہِ راست کتاب" else hit.source.urduName, maxLines = 1)
-                            }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isBookHit) "${hit.source.urduName} میں کتاب کھولیں" else hit.source.urduName,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -491,16 +475,37 @@ fun LibrariesCatalogView(
         }
 
         items(filteredBooks, key = { "book_${it.id}" }) { book ->
+            val isLibraryBook = book.format == BookFormat.CORPUS
+            val directBookUrl = remember(book) {
+                if (isLibraryBook) {
+                    com.example.data.connectors.BookLinkSanitizer.buildDirectBookQueryUrl(
+                        source = book.source,
+                        bookTitle = book.title,
+                        fallbackUrl = book.sourceUrl
+                    )
+                } else {
+                    book.sourceUrl?.takeIf {
+                        !com.example.data.connectors.BookLinkSanitizer.isBareLibraryRootUrl(it)
+                    }
+                }
+            }
+
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onOpenBook(book) }
+                    .clickable {
+                        if (isLibraryBook) {
+                            onOpenBookInLibrary(book)
+                        } else {
+                            onOpenBook(book)
+                        }
+                    }
                     .testTag("library_book_${book.id}"),
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -516,8 +521,13 @@ fun LibrariesCatalogView(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             shape = RoundedCornerShape(8.dp)
                         ) {
+                            val badgeText = if (isLibraryBook) {
+                                book.source.urduName
+                            } else {
+                                "${book.format.urduLabel} • ${book.totalPages} صفحات"
+                            }
                             Text(
-                                text = "${book.format.urduLabel} • ${book.totalPages} صفحات",
+                                text = badgeText,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
@@ -530,17 +540,18 @@ fun LibrariesCatalogView(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    val directBookUrl = remember(book) {
-                        if (book.format == BookFormat.CORPUS) {
-                            com.example.data.connectors.BookLinkSanitizer.buildDirectBookQueryUrl(
-                                source = book.source,
-                                bookTitle = book.title,
-                                fallbackUrl = book.sourceUrl
+                    if (isLibraryBook && !directBookUrl.isNullOrBlank()) {
+                        val compactPath = remember(directBookUrl) {
+                            com.example.data.connectors.BookLinkSanitizer.compactHostPathLabel(directBookUrl)
+                        }
+                        if (compactPath.isNotBlank() && com.example.data.connectors.BookLinkSanitizer.hasSpecificBookOrArticlePath(directBookUrl)) {
+                            Text(
+                                text = compactPath,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        } else {
-                            book.sourceUrl?.takeIf {
-                                !com.example.data.connectors.BookLinkSanitizer.isBareLibraryRootUrl(it)
-                            }
                         }
                     }
 
@@ -549,41 +560,44 @@ fun LibrariesCatalogView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
-                            onClick = { onOpenBook(book) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("کتاب پڑھیں (Reader)")
-                        }
-
-                        if (!directBookUrl.isNullOrBlank()) {
+                        if (isLibraryBook) {
                             OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(directBookUrl)))
-                                    }
-                                },
-                                modifier = Modifier.height(42.dp)
+                                onClick = { onOpenBookInLibrary(book) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .testTag("library_book_link_${book.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = "متعلقہ لائبریری میں کتاب کھولیں",
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("براہِ راست کتاب")
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${book.source.urduName} میں کتاب کھولیں",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = { onOpenBook(book) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("دستاویز کھولیں")
                             }
                         }
 
-                        if (book.format != BookFormat.CORPUS || book.id.startsWith("online_")) {
+                        if (!isLibraryBook || book.id.startsWith("online_")) {
                             IconButton(
                                 onClick = { onDeleteBook(book) },
                                 modifier = Modifier.minimumInteractiveComponentSize()

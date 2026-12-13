@@ -5,7 +5,9 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.ai.FirebaseSafetyHelper
+import com.example.data.connectors.BookLinkSanitizer
 import com.example.data.local.ResearchHistoryEntity
 import com.example.data.mcp.McpServerConfig
 import com.example.data.model.BookCategory
@@ -163,6 +165,7 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
 
     init {
         initializeConnectors()
+        checkForUpdatesSilently()
     }
 
     private fun initializeConnectors() {
@@ -172,6 +175,29 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
             launch {
                 runCatching {
                     _connectorStatuses.value = repository.checkLiveApiConnections()
+                }
+            }
+            launch {
+                runCatching {
+                    repository.upgradeCorpusBookLinksInBackground()
+                }
+            }
+        }
+    }
+
+    private fun checkForUpdatesSilently() {
+        viewModelScope.launch {
+            runCatching {
+                val res = updateManager.checkForUpdate(
+                    repoSlug = BuildConfig.GITHUB_REPO_SLUG,
+                    lastInstalledPublishedAt = appSettings.value.lastInstalledReleasePublishedAt
+                )
+                if (res is UpdateCheckResult.UpdateAvailable && !_updateDialogState.value.isVisible) {
+                    _updateDialogState.value = UpdateDialogState(
+                        isVisible = true,
+                        isChecking = false,
+                        availableRelease = res.release
+                    )
                 }
             }
         }
@@ -315,6 +341,25 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun openBookInRespectiveLibrary(
+        book: LibraryBookItem,
+        onUrlResolved: (String) -> Unit
+    ) {
+        val currentUrl = book.sourceUrl?.trim()
+        if (BookLinkSanitizer.hasSpecificBookOrArticlePath(currentUrl)) {
+            onUrlResolved(currentUrl!!)
+            return
+        }
+        viewModelScope.launch {
+            val resolvedUrl = runCatching {
+                repository.resolveDirectBookUrl(book)
+            }.getOrElse {
+                BookLinkSanitizer.buildDirectBookQueryUrl(book.source, book.title, currentUrl)
+            }
+            onUrlResolved(resolvedUrl)
+        }
+    }
+
     fun openBookReader(book: LibraryBookItem, initialPage: Int = 1) {
         val safePage = initialPage.coerceIn(1, book.totalPages.coerceAtLeast(1))
         _bookReaderState.value = BookReaderUiState(
@@ -390,15 +435,50 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openCitationInReader(passage: LibraryPassage) {
+        _selectedCitation.value = null
+        _selectedLibraryPassage.value = null
+        val initialTargetPage = BookLinkSanitizer.extractPageNumberFromUrl(passage.sourceUrl)
+            ?: BookLinkSanitizer.extractSingleVolumePageNumber(passage.volumeAndPage)
+            ?: 1
+        val cleanUrl = BookLinkSanitizer.buildDirectBookQueryUrl(
+            source = passage.source,
+            bookTitle = passage.bookTitle,
+            fallbackUrl = passage.sourceUrl
+        )
+        _bookReaderState.value = BookReaderUiState(
+            isOpen = true,
+            book = LibraryBookItem(
+                id = "resolving_${passage.id}",
+                title = passage.bookTitle,
+                author = passage.author,
+                source = passage.source,
+                category = passage.category,
+                schoolOfThought = passage.schoolOfThought,
+                totalPages = maxOf(initialTargetPage, 1),
+                format = BookFormat.CORPUS,
+                sourceUrl = cleanUrl
+            ),
+            currentPage = initialTargetPage,
+            isLoadingPage = true,
+            isResolvingFullBook = true
+        )
         viewModelScope.launch {
-            _selectedCitation.value = null
-            _selectedLibraryPassage.value = null
-            val match = repository.findBookAndPageForPassage(passage)
-            if (match != null) {
-                openBookReader(match.first, match.second)
-            } else {
-                _libraryImportStatus.value = "اس حوالہ کی کتاب ریڈر میں دستیاب نہیں ہے"
-                _activeTab.value = WorkspaceTab.LIBRARIES
+            try {
+                val (book, targetPage) = repository.findBookAndPageForPassage(passage)
+                _bookReaderState.value = _bookReaderState.value.copy(
+                    book = book,
+                    currentPage = targetPage,
+                    isResolvingFullBook = false
+                )
+                loadBookPageInternal(book, targetPage)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _bookReaderState.value = _bookReaderState.value.copy(
+                    isLoadingPage = false,
+                    isResolvingFullBook = false,
+                    errorMessage = e.localizedMessage ?: "کتاب کا مطلوبہ صفحہ لوڈ نہیں ہو سکا"
+                )
             }
         }
     }
@@ -493,13 +573,6 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsRepository.setFontStyle(style) }
     }
 
-    fun saveGithubRepoSlug(slug: String) {
-        viewModelScope.launch {
-            settingsRepository.setGithubRepoSlug(slug)
-            _cacheStatusMessage.value = "GitHub ریپوزٹری محفوظ ہو گئی!"
-        }
-    }
-
     fun clearCacheAndDownloads() {
         viewModelScope.launch {
             val freed = repository.clearCacheAndDownloads()
@@ -508,25 +581,19 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // In-App GitHub Update Actions
-    fun checkForUpdates(repoOverride: String? = null) {
+    // Zero-Config In-App GitHub Update Actions
+    fun checkForUpdates() {
         viewModelScope.launch {
-            val targetRepo = (repoOverride ?: appSettings.value.githubRepoSlug).trim()
-            if (repoOverride != null && repoOverride.contains('/')) {
-                settingsRepository.setGithubRepoSlug(targetRepo)
-            }
             _updateDialogState.value = UpdateDialogState(
                 isVisible = true,
                 isChecking = true
             )
-            when (val res = updateManager.checkForUpdate(targetRepo, appSettings.value.lastInstalledReleasePublishedAt)) {
-                is UpdateCheckResult.RepoNotConfigured -> {
-                    _updateDialogState.value = UpdateDialogState(
-                        isVisible = true,
-                        isChecking = false,
-                        repoNotConfigured = true
-                    )
-                }
+            when (
+                val res = updateManager.checkForUpdate(
+                    repoSlug = BuildConfig.GITHUB_REPO_SLUG,
+                    lastInstalledPublishedAt = appSettings.value.lastInstalledReleasePublishedAt
+                )
+            ) {
                 is UpdateCheckResult.UpdateAvailable -> {
                     _updateDialogState.value = UpdateDialogState(
                         isVisible = true,
@@ -550,10 +617,6 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
-    }
-
-    fun saveRepoAndCheckUpdate(repoSlug: String) {
-        checkForUpdates(repoOverride = repoSlug)
     }
 
     fun downloadAndInstallUpdate(release: GithubReleaseInfo) {

@@ -242,6 +242,57 @@ class BookLibraryRepository(
         currentMeta.toDomain()
     }
 
+    suspend fun upgradeCorpusBookLinksInBackground() = withContext(Dispatchers.IO) {
+        syncCorpusBooksIfNeeded()
+        val corpusTitles = dao.getAllPassages().map { it.bookTitle }.distinct()
+        for (title in corpusTitles) {
+            val bookId = "corpus_${title.hashCode().toUInt()}"
+            val meta = dao.getBookById(bookId) ?: continue
+            if (meta.formatId != BookFormat.CORPUS.id) continue
+            if (BookLinkSanitizer.hasSpecificBookOrArticlePath(meta.sourceUrl)) continue
+
+            val domainBook = meta.toDomain()
+            runCatching {
+                val upgradedUrl = when (domainBook.source) {
+                    LibrarySource.TURATH, LibrarySource.AQIDAH_KALAM -> {
+                        resolveViaTurathFirst(meta)?.sourceUrl
+                            ?: resolveViaShamelaFirst(meta)?.sourceUrl
+                    }
+                    LibrarySource.AL_JAMI -> {
+                        alJamiConnector.searchLiveVerifiedLinks(meta.title)
+                            .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }
+                            ?.second
+                            ?: resolveViaShamelaFirst(meta)?.sourceUrl
+                            ?: resolveViaTurathFirst(meta)?.sourceUrl
+                    }
+                    else -> {
+                        resolveViaShamelaFirst(meta)?.sourceUrl
+                            ?: resolveViaTurathFirst(meta)?.sourceUrl
+                    }
+                }
+                if (!upgradedUrl.isNullOrBlank() && BookLinkSanitizer.hasSpecificBookOrArticlePath(upgradedUrl)) {
+                    val latest = dao.getBookById(bookId) ?: meta
+                    dao.upsertBookMeta(latest.copy(sourceUrl = upgradedUrl))
+                }
+            }
+        }
+    }
+
+    suspend fun resolveDirectBookUrlForBook(book: LibraryBookItem): String = withContext(Dispatchers.IO) {
+        val current = book.sourceUrl?.trim()
+        if (BookLinkSanitizer.hasSpecificBookOrArticlePath(current)) {
+            return@withContext current!!
+        }
+        val resolved = withTimeoutOrNull(2200L) {
+            resolveFullCorpusBookIfNeeded(book)
+        }
+        BookLinkSanitizer.buildDirectBookQueryUrl(
+            source = book.source,
+            bookTitle = book.title,
+            fallbackUrl = resolved?.sourceUrl ?: current
+        )
+    }
+
     private suspend fun resolveViaTurathFirst(currentMeta: BookMetaEntity): BookMetaEntity? {
         val found = withTimeoutOrNull(5000L) {
             turathConnector.findBookByTitle(currentMeta.title)
@@ -394,6 +445,85 @@ class BookLibraryRepository(
             dao.upsertBookMeta(baseMeta)
             val resolved = resolveFullCorpusBookIfNeeded(baseMeta.toDomain())
             resolved to requestedPage.coerceIn(1, resolved.totalPages.coerceAtLeast(1))
+        }
+
+    /**
+     * Always resolves a LibraryPassage to an actual LibraryBookItem + exact target page number
+     * (whether user-imported PDF/EPUB/DOCX, local corpus book, or live Turath/Shamela/Al-Jami' hit)
+     * so clicking a citation opens the book/page directly instead of dropping back to the library list.
+     */
+    suspend fun preparePassageForReader(passage: com.example.data.model.LibraryPassage): Pair<LibraryBookItem, Int> =
+        withContext(Dispatchers.IO) {
+            syncCorpusBooksIfNeeded()
+
+            if (passage.id.startsWith("userpage_") && passage.id.contains("_p_")) {
+                val bookId = passage.id.substringAfter("userpage_").substringBeforeLast("_p_")
+                val pageNum = passage.id.substringAfterLast("_p_").toIntOrNull() ?: 1
+                val userBook = dao.getBookById(bookId)?.toDomain()
+                if (userBook != null) {
+                    return@withContext userBook to pageNum.coerceIn(1, userBook.totalPages.coerceAtLeast(1))
+                }
+            }
+
+            val existing = findBookByTitle(passage.bookTitle)
+            if (existing != null) {
+                val resolved = resolveFullCorpusBookIfNeeded(existing)
+                val urlPage = BookLinkSanitizer.extractPageNumberFromUrl(passage.sourceUrl)
+                val singleVolPage = BookLinkSanitizer.extractSingleVolumePageNumber(passage.volumeAndPage)
+                val matchingPassages = dao.getAllPassages().filter { it.bookTitle == passage.bookTitle }
+                val corpusIdx = matchingPassages.indexOfFirst { it.id == passage.id }
+
+                val desiredPage = when {
+                    urlPage != null -> urlPage
+                    resolved.totalPages > 5 && singleVolPage != null && singleVolPage <= resolved.totalPages -> singleVolPage
+                    corpusIdx >= 0 -> corpusIdx + 1
+                    else -> 1
+                }.coerceIn(1, resolved.totalPages.coerceAtLeast(1))
+                return@withContext resolved to desiredPage
+            }
+
+            // Live citation not yet in local book_metas (e.g., Turath / Shamela / Al-Jami' online hit)
+            val urlPage = BookLinkSanitizer.extractPageNumberFromUrl(passage.sourceUrl) ?: 1
+            val bookId = "online_${passage.source.id}_${passage.bookTitle.hashCode().toUInt()}"
+            val cleanUrl = BookLinkSanitizer.buildDirectBookQueryUrl(
+                source = passage.source,
+                bookTitle = passage.bookTitle,
+                fallbackUrl = passage.sourceUrl
+            )
+            val existingOnline = dao.getBookById(bookId)
+            val baseMeta = existingOnline ?: BookMetaEntity(
+                id = bookId,
+                title = passage.bookTitle,
+                author = passage.author,
+                sourceId = passage.source.id,
+                categoryId = passage.category.id,
+                schoolOfThought = passage.schoolOfThought,
+                totalPages = maxOf(urlPage, 1),
+                formatId = BookFormat.CORPUS.id,
+                localFilePath = null,
+                sourceUrl = cleanUrl,
+                addedAtMillis = System.currentTimeMillis()
+            )
+            dao.upsertBookMeta(baseMeta)
+            // Seed page if offline so the reader still displays the verified snippet cleanly
+            if (dao.getBookPage(bookId, urlPage) == null) {
+                dao.insertBookPages(
+                    listOf(
+                        BookPageEntity(
+                            id = "${bookId}_p_$urlPage",
+                            bookId = bookId,
+                            pageNumber = urlPage,
+                            chapterTitle = "${passage.source.urduName} • ${passage.volumeAndPage}",
+                            arabicText = passage.arabicSnippet,
+                            urduText = passage.urduTranslation,
+                            volumeAndPage = passage.volumeAndPage,
+                            sourceUrl = cleanUrl
+                        )
+                    )
+                )
+            }
+            val resolved = resolveFullCorpusBookIfNeeded(baseMeta.toDomain())
+            resolved to urlPage.coerceIn(1, resolved.totalPages.coerceAtLeast(1))
         }
 
     suspend fun findBookForPassage(passage: PassageEntity): LibraryBookItem? = withContext(Dispatchers.IO) {

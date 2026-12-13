@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import android.content.Context
 import android.util.Log
+import com.example.data.connectors.BookLinkSanitizer
 import com.example.data.mcp.McpToolExecutor
 import com.example.data.model.CitationClaim
 import com.example.data.model.LibraryPassage
@@ -97,13 +98,18 @@ class FirebaseAiSynthesisRepository(
         آپ "الباحث" نامی ایک مستند، محققانہ اور حوالہ لاک (Citation-Locked) اسلامی علمی ریسرچ اسسٹنٹ ہیں۔
         آپ کا تمام انحصار صرف متصل کتب خانوں (`search_aljami`, `search_connected_libraries`, `get_aljami_reference` — بشمول الجامع الکبیر، مکتبہ شاملہ، التراث، مکتبہ عقائد و علمِ کلامِ اہلِ سنت، اور صارف کی شامل کردہ PDF/کتب) سے ملنے والے نصوص پر ہے:
         1. ہر سوال کا جواب دینے سے پہلے لازماً کتب خانوں کی سرچ کال کریں اور ضرورت کے مطابق `get_aljami_reference` سے مکمل عبارت حاصل کریں۔
-        2. اہلِ سنت والجماعت کی مستند و معتمد کتبِ عقائد و علمِ کلام (العقيدة الطحاوية، شرح العقائد النسفية، الإبانة، الفقه الأكبر، الاقتصاد في الاعتقاد، کتاب التوحيد)، صحاحِ ستہ، شروحِ حدیث، تفاسیر، فقہ، التراث اور صارف کی شامل کردہ کتب کو ترجیح دیتے ہوئے ایک مربوط، سلیس، خوبصورت اور مفصل تحقیقی مضمون تحریر کریں۔
+        2. اہلِ سنت والجماعت کی معتبر کتبِ عقائد و علمِ کلام، صحاحِ ستہ، شروحِ حدیث، تفاسیر، فقہ اور التراث کو بنیادی مرجع بنائیں۔
         3. صرف وہی معلومات بیان کریں جو کتب خانوں کے جواب میں موجود ہوں۔ اپنے ذہن سے کوئی کتاب، جلد، صفحہ نمبر، عربی عبارت یا فرضی ویب لنک ہرگز شامل نہ کریں۔
         4. اگر کوئی مماثل حوالہ نہ ملے (`total_matches: 0`) تو جواب میں `found: false` رکھیں۔
-        5. آخری جواب خالص JSON فارمیٹ میں (بغیر markdown یا تمہید کے) اس ڈھانچے پر دیں:
+        5. `unifiedAnswerUrdu` کو کبھی بھی ایک لمبے یا جڑے ہوئے پیراگراف میں نہ لکھیں، بلکہ لازماً درج ذیل واضح Markdown ساخت میں لکھیں:
+           - `## علمی و تحقیقی خلاصہ` (2 تا 3 سطروں میں جامع مقدمہ)
+           - `### اہم علمی نکات و دلائل` (مختصر بلٹ پوائنٹس `- **نکتہ:** تفصیل (حوالہ [1])`)
+           - `### اصطلاحی و فقہی فرق کی وضاحت` (اہم اصطلاحات یا مکاتبِ فکر/فقہی آراء کا واضح فرق الگ پیراگراف یا بلٹس میں)
+           - `### مستند کتب کے حوالے اور لنکس` (ہر قول/کتاب کا نام، مصنف، جلد، صفحہ نمبر اور ٹول سے ملا براہِ راست لنک)
+        6. آخری جواب خالص JSON فارمیٹ میں (بغیر کسی اضافی تمہید یا فالتو متن کے) اس ڈھانچے پر دیں:
         {
           "found": true,
-          "unifiedAnswerUrdu": "خوبصورت علمی تحریری انداز میں مربوط، مفصل اور تجزیاتی پورا جواب (مقدمہ، مستند دلائل بمع حوالہ نمبر [1]، [2] اور علمی نتیجہ — تمام نکات ایک ہی مسلسل مضمون کی صورت میں)",
+          "unifiedAnswerUrdu": "## علمی و تحقیقی خلاصہ\n...\n\n### اہم علمی نکات و دلائل\n- ...\n\n### اصطلاحی و فقہی فرق کی وضاحت\n...\n\n### مستند کتب کے حوالے اور لنکس\n- ...",
           "claims": [
             {
               "reference_id": "ٹول سے ملنے والا reference_id",
@@ -472,7 +478,8 @@ class FirebaseAiSynthesisRepository(
         }
         sb.appendLine("ہدایات:")
         sb.appendLine("- پہلے `search_aljami` اور `search_connected_libraries` (اور ضرورت کے مطابق `get_aljami_reference`) کال کر کے مستند حوالہ جات حاصل کریں۔")
-        sb.appendLine("- اہلِ سنت والجماعت کی معتبر کتبِ تفسیر، حدیث، شروح اور فقہی مراجع کو ترجیح دیتے ہوئے مفصل، مدلل اور تجزیاتی علمی اردو جواب JSON فارمیٹ میں پیش کریں۔")
+        sb.appendLine("- اہلِ سنت والجماعت کی معتبر کتبِ تفسیر، حدیث، شروح، عقائد اور فقہی مراجع کو ترجیح دیتے ہوئے مفصل، تحقیقی اور تدقیقی جواب JSON فارمیٹ میں پیش کریں۔")
+        sb.appendLine("- ہر جواب میں واضح `##` اور `###` ہیڈنگز، مختصر بلٹ پوائنٹس، اصطلاحی و فقہی فرق کی وضاحت، اور آخر میں الگ `### مستند کتب کے حوالے اور لنکس` سیکشن ضرور رکھیں تاکہ ہر نئی بات کا آغاز اور حوالہ بالکل واضح ہو۔")
         return sb.toString()
     }
 
@@ -530,7 +537,7 @@ class FirebaseAiSynthesisRepository(
             }
 
             if (parsedClaims.isNotEmpty()) {
-                val composedAnswer = unifiedAnswer ?: buildUnifiedProseFromClaims(parsedClaims)
+                val composedAnswer = ensureStructuredAnswerFormatting(unifiedAnswer, parsedClaims)
                 return AiSynthesisOutcome(
                     isFound = true,
                     unifiedAnswerUrdu = composedAnswer,
@@ -541,12 +548,12 @@ class FirebaseAiSynthesisRepository(
             }
         }
 
-        // Strict fallback: synthesize a cohesive unified scholarly prose directly from verified passages
+        // Strict fallback: synthesize a clean, structured Urdu scholarly article directly from verified passages
         val directClaims = mcpPassages.take(6).mapIndexed { index, p ->
             val num = index + 1
             val summary = buildString {
-                append("${p.bookTitle} (${p.volumeAndPage}) میں ${p.author} (${p.schoolOfThought}) ")
-                append("نے اس علمی نکتے پر صراحت فرمائی ہے: ${p.urduTranslation} [$num]")
+                append("**${p.bookTitle}** (${p.author}، ${p.volumeAndPage}): ")
+                append("${p.urduTranslation} [$num]")
             }
             CitationClaim(
                 citationNumber = num,
@@ -564,14 +571,84 @@ class FirebaseAiSynthesisRepository(
         )
     }
 
-    private fun buildUnifiedProseFromClaims(claims: List<CitationClaim>): String = buildString {
-        appendLine("متصل مستند کتب خانوں (الجامع الکبیر، مکتبہ شاملہ، التراث اور مکتبہ عقائد و علمِ کلام) کے تصدیق شدہ حوالہ جات کی روشنی میں اس موضوع کا جامع علمی و تحقیقی تجزیہ درج ذیل ہے:")
-        appendLine()
-        claims.forEach { claim ->
-            appendLine(claim.urduParagraph)
-            appendLine()
+    private fun ensureStructuredAnswerFormatting(
+        rawUnified: String?,
+        claims: List<CitationClaim>
+    ): String {
+        val candidate = rawUnified?.trim().orEmpty()
+        if (candidate.isBlank()) {
+            return buildUnifiedProseFromClaims(claims)
         }
+
+        val hasHeadings = candidate.contains("## ") || candidate.contains("### ")
+        val hasRefSection = candidate.contains("حوالے") && candidate.contains("### ")
+
+        return if (hasHeadings && hasRefSection) {
+            candidate
+        } else if (hasHeadings) {
+            buildString {
+                appendLine(candidate)
+                appendLine()
+                appendStructuredReferencesSection(claims)
+            }.trim()
+        } else {
+            // Convert unstructured single-block prose into clear ## and ### headings + bullets + references
+            buildString {
+                appendLine("## علمی و تحقیقی خلاصہ")
+                appendLine(candidate)
+                appendLine()
+                appendLine("### اہم علمی نکات و دلائل")
+                claims.forEach { c ->
+                    val p = c.passage
+                    appendLine("- **${p.bookTitle}** (${p.volumeAndPage}): ${c.urduParagraph}")
+                }
+                appendLine()
+                appendDistinctionSection(claims)
+                appendLine()
+                appendStructuredReferencesSection(claims)
+            }.trim()
+        }
+    }
+
+    private fun buildUnifiedProseFromClaims(claims: List<CitationClaim>): String = buildString {
+        appendLine("## علمی و تحقیقی خلاصہ")
+        appendLine("متصل مستند کتب خانوں (الجامع الکبیر، مکتبہ شاملہ، التراث اور کتبِ عقائد و علمِ کلامِ اہلِ سنت) سے حاصل شدہ ${claims.size} تصدیق شدہ مراجع کی روشنی میں درج ذیل منظم تحقیقی نکات پیش کیے جاتے ہیں:")
+        appendLine()
+        appendLine("### اہم علمی نکات و دلائل")
+        claims.forEach { claim ->
+            val p = claim.passage
+            appendLine("- **${p.bookTitle}** — ${p.author} (${p.volumeAndPage}): ${p.urduTranslation} [${claim.citationNumber}]")
+        }
+        appendLine()
+        appendDistinctionSection(claims)
+        appendLine()
+        appendStructuredReferencesSection(claims)
     }.trim()
+
+    private fun StringBuilder.appendDistinctionSection(claims: List<CitationClaim>) {
+        appendLine("### اصطلاحی و فقہی فرق کی وضاحت")
+        val bySchool = claims.groupBy { it.passage.schoolOfThought }
+        if (bySchool.size > 1) {
+            bySchool.forEach { (school, list) ->
+                val refs = list.joinToString("، ") { "[${it.citationNumber}] ${it.passage.bookTitle}" }
+                appendLine("- **$school:** اس منہج/علمی شعبے کے مراجع ($refs) میں اس مسئلے کے اصولی و شرعی پہلوؤں کی صراحت موجود ہے۔")
+            }
+        } else {
+            val first = claims.firstOrNull()?.passage
+            if (first != null) {
+                appendLine("- **منہج و استدلال (${first.schoolOfThought}):** پیش کردہ حوالہ جات لغوی، نصّی اور شرعی ضوابط کی روشنی میں بنیادی حکم اور اس کی شرائط کو واضح کرتے ہیں۔")
+            }
+        }
+    }
+
+    private fun StringBuilder.appendStructuredReferencesSection(claims: List<CitationClaim>) {
+        appendLine("### مستند کتب کے حوالے اور لنکس")
+        claims.forEach { claim ->
+            val p = claim.passage
+            val directUrl = BookLinkSanitizer.buildDirectBookQueryUrl(p.source, p.bookTitle, p.sourceUrl)
+            appendLine("${claim.citationNumber}. **${p.bookTitle}** — مصنف: ${p.author} (${p.volumeAndPage}) — [${p.source.urduName} میں صفحہ کھولیں]($directUrl)")
+        }
+    }
 
     private fun extractJsonObject(raw: String): JSONObject? {
         val cleaned = raw

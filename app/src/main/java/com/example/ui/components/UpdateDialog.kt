@@ -28,15 +28,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -53,7 +48,6 @@ data class UpdateDialogState(
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
-    val repoNotConfigured: Boolean = false,
     val upToDateRelease: GithubReleaseInfo? = null,
     val availableRelease: GithubReleaseInfo? = null,
     val downloadedApkFile: File? = null,
@@ -64,8 +58,6 @@ data class UpdateDialogState(
 @Composable
 fun UpdateCheckerDialog(
     state: UpdateDialogState,
-    currentRepoSlug: String,
-    onSaveAndCheckRepo: (String) -> Unit,
     onDownloadAndInstall: (GithubReleaseInfo) -> Unit,
     onInstallDownloadedFile: (File) -> Unit,
     onRetryCheck: () -> Unit,
@@ -74,7 +66,6 @@ fun UpdateCheckerDialog(
     if (!state.isVisible) return
 
     val context = LocalContext.current
-    var repoInput by remember(currentRepoSlug) { mutableStateOf(currentRepoSlug) }
 
     AlertDialog(
         onDismissRequest = { if (!state.isDownloading) onDismiss() },
@@ -86,7 +77,7 @@ fun UpdateCheckerDialog(
             )
         },
         title = {
-            Text("ایپ اپڈیٹ (GitHub Releases)")
+            Text("ایپ اپڈیٹ")
         },
         text = {
             Column(
@@ -108,25 +99,8 @@ fun UpdateCheckerDialog(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                            Text("GitHub Releases سے تازہ ترین ورژن چیک کیا جا رہا ہے…")
+                            Text("تازہ ترین ورژن خودکار طور پر چیک کیا جا رہا ہے…")
                         }
-                    }
-
-                    state.repoNotConfigured -> {
-                        Text(
-                            text = "اپڈیٹ چیک کرنے کے لیے اپنا GitHub ریپوزٹری نام درج کریں (مثلاً username/al-baheth):",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        OutlinedTextField(
-                            value = repoInput,
-                            onValueChange = { repoInput = it },
-                            label = { Text("GitHub Repo (owner/repo)") },
-                            placeholder = { Text("username/al-baheth") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("update_repo_input")
-                        )
                     }
 
                     state.availableRelease != null -> {
@@ -224,15 +198,6 @@ fun UpdateCheckerDialog(
         },
         confirmButton = {
             when {
-                state.repoNotConfigured -> {
-                    Button(
-                        onClick = { onSaveAndCheckRepo(repoInput) },
-                        enabled = repoInput.contains('/')
-                    ) {
-                        Text("محفوظ کریں اور چیک کریں")
-                    }
-                }
-
                 state.downloadedApkFile != null -> {
                     Button(
                         onClick = { onInstallDownloadedFile(state.downloadedApkFile) },
@@ -265,7 +230,7 @@ fun UpdateCheckerDialog(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("GitHub پر کھولیں")
+                            Text("ریلیز صفحہ کھولیں")
                         }
                     }
                 }
