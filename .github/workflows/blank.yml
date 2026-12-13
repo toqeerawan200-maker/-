@@ -5,27 +5,95 @@ on:
   push:
     branches: [ main, master ]
 
+env:
+  SHAMELA_ENABLED: "true"
+  ALJAM3_ENABLED: "true"
+  ALJAM3_BASE_URL: "https://aljam3.com"
+  CITATION_LINKS_REQUIRED: "true"
+  RESEARCH_MODE: "detailed_investigative_ahl_us_sunnah"
+  HEAVY_BOOK_PAGINATION: "true"
+  MAX_PAGE_CHARS: "6000"
+  DEFAULT_THEME: "system"
+  DEFAULT_FONT_SIZE_SP: "20"
+  GITHUB_OWNER: "toqeerawan200-maker"
+  GITHUB_REPO: "AlBaheth"
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+
+      - name: Generate Debug Keystores
+        run: |
+          for KS in "debug.keystore" "app/debug.keystore" "../debug.keystore" "../../debug.keystore"; do
+            mkdir -p "$(dirname "$KS")"
+            keytool -genkeypair -v \
+              -keystore "$KS" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -noprompt
+          done
+
+      - name: Inject Config into local.properties
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          cat << EOF > local.properties
+          GEMINI_API_KEY=${GEMINI_API_KEY}
+          SHAMELA_ENABLED=${SHAMELA_ENABLED}
+          ALJAM3_ENABLED=${ALJAM3_ENABLED}
+          ALJAM3_BASE_URL=${ALJAM3_BASE_URL}
+          CITATION_LINKS_REQUIRED=${CITATION_LINKS_REQUIRED}
+          RESEARCH_MODE=${RESEARCH_MODE}
+          HEAVY_BOOK_PAGINATION=${HEAVY_BOOK_PAGINATION}
+          MAX_PAGE_CHARS=${MAX_PAGE_CHARS}
+          DEFAULT_THEME=${DEFAULT_THEME}
+          DEFAULT_FONT_SIZE_SP=${DEFAULT_FONT_SIZE_SP}
+          GITHUB_OWNER=${GITHUB_OWNER}
+          GITHUB_REPO=${GITHUB_REPO}
+          RESEARCH_SYSTEM_PROMPT="مفصل، تحقیقی، تدقیقی اور وسیع جواب دیں۔ اہلِ سنت و الجماعت کی معتبر کتب و ذخائر کو بنیادی مرجع بنائیں۔ ہر علمی بات یا قول کے ساتھ کتاب کا نام، مصنف، جلد، صفحہ نمبر اور دستیاب ہونے پر المکتبہ الشاملہ یا الجامع (aljam3.com) کے متعلقہ صفحے کا براہِ راست لنک ضرور فراہم کریں۔"
+          EOF
+
       - name: Build Debug APK
-        run: ./gradlew assembleDebug
-      - name: Upload APK
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          chmod +x ./gradlew || true
+          if [ -x "./gradlew" ]; then
+            ./gradlew assembleDebug --no-build-cache --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-build-cache --no-daemon --stacktrace
+          fi
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Al-Baheth-APK
           path: app/build/outputs/apk/debug/app-debug.apk
-          gradle-version: '9.3.1'
-          cache-disabled: true
-          cache-read-only: true
-          
+
+      - name: Publish to GitHub Release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-debug
+          name: Al-Baheth Latest Build
+          files: app/build/outputs/apk/debug/app-debug.apk
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
         
