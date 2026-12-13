@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -90,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.R
+import com.example.data.connectors.BookLinkSanitizer
 import com.example.data.model.BookCategory
 import com.example.data.model.CitationClaim
 import com.example.data.model.ConnectorStatus
@@ -100,6 +102,7 @@ import com.example.data.model.SamplePrompt
 import com.example.data.model.SearchFilters
 import com.example.ui.theme.ArabicUthmanicFontFamily
 import com.example.ui.theme.GoldHighlight
+import com.example.ui.theme.LocalArabicFontSizeSp
 import com.example.ui.theme.RefusalBg
 import com.example.ui.theme.RefusalBorder
 import com.example.ui.theme.RefusalText
@@ -111,6 +114,7 @@ import com.example.ui.theme.VerifiedBadgeText
 fun ScholarlyBannerHeader(
     connectorStatuses: List<ConnectorStatus>,
     onOpenMcpManager: () -> Unit,
+    onCheckForUpdates: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -161,33 +165,60 @@ fun ScholarlyBannerHeader(
                             color = Color.White
                         )
                         Text(
-                            text = "MCP آرکیٹیکچر • الجامع الکبیر و متصل کتب خانے",
+                            text = "الجامع • مکتبہ شاملہ • التراث • عقائد و علمِ کلام",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color(0xFFF3DE9B)
                         )
                     }
-                    Surface(
-                        onClick = onOpenMcpManager,
-                        color = Color(0x2EFFFFFF),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, GoldHighlight.copy(alpha = 0.6f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            onClick = onCheckForUpdates,
+                            color = Color(0x2EFFFFFF),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, GoldHighlight.copy(alpha = 0.5f)),
+                            modifier = Modifier.testTag("banner_check_update_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Shield,
-                                contentDescription = "MCP کنکشنز کھولیں",
-                                tint = GoldHighlight,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "MCP کنکشنز",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SystemUpdate,
+                                    contentDescription = "اپڈیٹ چیک کریں",
+                                    tint = GoldHighlight,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "اپڈیٹ",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = onOpenMcpManager,
+                            color = Color(0x2EFFFFFF),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, GoldHighlight.copy(alpha = 0.6f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = "لائبریری روابط کھولیں",
+                                    tint = GoldHighlight,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "روابط",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
+                            }
                         }
                     }
                 }
@@ -540,7 +571,7 @@ fun LiveSourceFetchBanner(statusMessage: String) {
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Text(
-                    text = "لائیو کراس ریفرنسنگ: المكتبة الشاملة • الجامع الكبير • Google Search Grounding",
+                    text = "بیک گراؤنڈ تلاش: الجامع الکبیر • مکتبہ شاملہ • التراث • عقائد و علمِ کلام • شامل کردہ کتب",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                 )
@@ -555,11 +586,13 @@ fun GroundedResearchResultView(
     result: ResearchResult,
     onCitationClick: (CitationClaim) -> Unit,
     onPassageClick: (LibraryPassage) -> Unit,
+    onOpenInReader: (LibraryPassage) -> Unit,
     onOpenAudioStudio: () -> Unit,
     onOpenVideoStudio: () -> Unit,
     onNewSearch: () -> Unit
 ) {
     val context = LocalContext.current
+    val arabicFontSp = LocalArabicFontSizeSp.current
     var groupBySchool by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -654,123 +687,244 @@ fun GroundedResearchResultView(
             }
         }
 
-        // Verified Citations Claims Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        // Single Unified Scholarly Answer Card
+        val clipboard = LocalClipboardManager.current
+        var fullAnswerCopied by remember { mutableStateOf(false) }
+
+        val cohesiveEssay = remember(result) {
+            result.unifiedAnswerUrdu?.takeIf { it.isNotBlank() }
+                ?: result.claims.joinToString("\n\n") { it.urduParagraph }
+        }
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("unified_research_answer_card"),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
-            Text(
-                text = "MCP ٹولز سے تصدیق شدہ علمی جواب",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Surface(
-                color = VerifiedBadgeBg,
-                shape = RoundedCornerShape(50.dp)
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = null,
-                        tint = VerifiedBadgeText,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "${result.claims.size} مستند حوالہ جات",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = VerifiedBadgeText
-                    )
-                }
-            }
-        }
-
-        if (result.invokedMcpTools.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                result.invokedMcpTools.forEach { toolName ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                        shape = RoundedCornerShape(50.dp)
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoStories,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "MCP Tool: $toolName",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            text = "مستند علمی جواب و تحقیقی تجزیہ",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
-                }
-            }
-        }
-
-        result.claims.forEach { claim ->
-            val p = claim.passage
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    if (p.arabicSnippet.isNotBlank()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(12.dp)
+                            color = VerifiedBadgeBg,
+                            shape = RoundedCornerShape(50.dp)
                         ) {
-                            Text(
-                                text = p.arabicSnippet,
-                                fontFamily = ArabicUthmanicFontFamily,
-                                fontSize = 19.sp,
-                                lineHeight = 34.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = VerifiedBadgeText,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "${result.claims.size} حوالہ جات",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = VerifiedBadgeText
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                val fullText = buildString {
+                                    appendLine(cohesiveEssay)
+                                    appendLine()
+                                    appendLine("— مستند مراجع و حوالہ جات —")
+                                    result.claims.forEach { c ->
+                                        val p = c.passage
+                                        append("[${c.citationNumber}] ${p.bookTitle} (${p.author}، ${p.volumeAndPage})")
+                                        if (!p.sourceUrl.isNullOrBlank()) {
+                                            append(" — ${p.sourceUrl}")
+                                        }
+                                        appendLine()
+                                    }
+                                }
+                                clipboard.setText(AnnotatedString(fullText))
+                                fullAnswerCopied = true
+                            },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                imageVector = if (fullAnswerCopied) Icons.Filled.CheckCircle else Icons.Filled.ContentCopy,
+                                contentDescription = "پورا جواب کاپی کریں",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
                     }
+                }
 
+                HorizontalDivider(color = GoldHighlight.copy(alpha = 0.45f))
+
+                // Flowing analytical Urdu answer inside the single unified box
+                Text(
+                    text = cohesiveEssay,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        lineHeight = MaterialTheme.typography.bodyLarge.fontSize * 1.75f
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                // Classical Arabic primary texts section within the same unified card
+                val arabicClaims = result.claims.filter { it.passage.arabicSnippet.isNotBlank() }
+                if (arabicClaims.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                     Text(
-                        text = claim.urduParagraph,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = "اصل عربی نصوص و مستند شواہد",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
                     )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            arabicClaims.forEachIndexed { idx, claim ->
+                                val p = claim.passage
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onCitationClick(claim) },
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = p.arabicSnippet,
+                                        fontFamily = ArabicUthmanicFontFamily,
+                                        fontSize = (arabicFontSp + 1f).sp,
+                                        lineHeight = ((arabicFontSp + 1f) * 1.85f).sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "[${claim.citationNumber}] ${p.bookTitle} • ${p.volumeAndPage}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                if (idx < arabicClaims.lastIndex) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                                }
+                            }
+                        }
+                    }
+                }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                // Unified Bibliography & Direct Verified Links at the bottom of the SAME card
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                Text(
+                    text = "مستند کتب، حوالہ جات اور براہِ راست لنکس",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
 
-                    AssistChip(
-                        onClick = { onCitationClick(claim) },
-                        modifier = Modifier.testTag("citation_badge_${claim.citationNumber}"),
-                        label = {
-                            Text(
-                                text = "[${claim.citationNumber}] ${p.bookTitle} • ${p.author} • ${p.volumeAndPage}",
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.AutoStories,
-                                contentDescription = "حوالہ کی تفصیل",
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                            labelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                result.claims.forEachIndexed { idx, claim ->
+                    val p = claim.passage
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "[${claim.citationNumber}] ${p.bookTitle} — ${p.author}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.clickable { onCitationClick(claim) }
                         )
-                    )
+                        Text(
+                            text = "${p.volumeAndPage} • ${p.schoolOfThought} • ماخذ: ${p.source.urduName}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AssistChip(
+                                onClick = { onCitationClick(claim) },
+                                modifier = Modifier.testTag("citation_badge_${claim.citationNumber}"),
+                                label = { Text("مکمل حوالہ دیکھیں", style = MaterialTheme.typography.labelMedium) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoStories,
+                                        contentDescription = "حوالہ کی تفصیل",
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                    labelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            )
+
+                            AssistChip(
+                                onClick = { onOpenInReader(p) },
+                                label = { Text("ریڈر میں کھولیں", style = MaterialTheme.typography.labelMedium) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                        contentDescription = "کتاب ریڈر میں کھولیں",
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            )
+
+                            val directCitationUrl = remember(p) {
+                                BookLinkSanitizer.buildDirectBookQueryUrl(p.source, p.bookTitle, p.sourceUrl)
+                            }
+                            AssistChip(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(directCitationUrl)))
+                                    }
+                                },
+                                label = { Text("براہِ راست کتاب کھولیں", style = MaterialTheme.typography.labelMedium) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = "براہِ راست کتاب کھولیں",
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    if (idx < result.claims.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    }
                 }
             }
         }
@@ -920,10 +1074,12 @@ fun GroundedResearchResultView(
 fun CitationDetailDialog(
     passage: LibraryPassage,
     citationNumber: Int?,
+    onOpenInReader: ((LibraryPassage) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val arabicFontSp = LocalArabicFontSizeSp.current
     var copied by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -977,8 +1133,8 @@ fun CitationDetailDialog(
                     Text(
                         text = passage.arabicSnippet,
                         fontFamily = ArabicUthmanicFontFamily,
-                        fontSize = 20.sp,
-                        lineHeight = 36.sp,
+                        fontSize = (arabicFontSp + 2f).sp,
+                        lineHeight = ((arabicFontSp + 2f) * 1.8f).sp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(14.dp)
@@ -991,12 +1147,29 @@ fun CitationDetailDialog(
                     style = MaterialTheme.typography.bodyLarge
                 )
 
-                if (!passage.sourceUrl.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onOpenInReader != null) {
+                        TextButton(onClick = { onOpenInReader(passage) }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("ریڈر میں کھولیں")
+                        }
+                    }
+                    val directPassageUrl = remember(passage) {
+                        BookLinkSanitizer.buildDirectBookQueryUrl(passage.source, passage.bookTitle, passage.sourceUrl)
+                    }
                     TextButton(
                         onClick = {
                             runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(passage.sourceUrl)))
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(directPassageUrl)))
                             }
                         }
                     ) {
@@ -1006,7 +1179,7 @@ fun CitationDetailDialog(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("اصل ویب ماخذ کھولیں")
+                        Text("براہِ راست کتاب کھولیں")
                     }
                 }
 

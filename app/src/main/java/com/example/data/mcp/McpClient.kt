@@ -1,17 +1,16 @@
 package com.example.data.mcp
 
 import android.util.Log
+import com.example.data.connectors.AppNetworkClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -26,14 +25,9 @@ class McpClient {
     }
 
     private val requestIdSeq = AtomicInteger(1)
+    private val sessionIds = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    private val client by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
-            .build()
-    }
+    private val client get() = AppNetworkClient.mcpClient
 
     suspend fun testAndDiscoverTools(server: McpServerConfig): McpHandshakeResult =
         withContext(Dispatchers.IO) {
@@ -83,10 +77,27 @@ class McpClient {
                 McpHandshakeResult(
                     reachable = false,
                     tools = emptyList(),
-                    detailMessage = "منقطع: ${err.localizedMessage ?: "رابطہ ناکام"}"
+                    detailMessage = "منقطع (مقامی انڈیکس فعال): ${err.localizedMessage ?: "رابطہ ناکام"}"
                 )
             }
         }
+
+    suspend fun callTool(
+        server: McpServerConfig,
+        toolName: String,
+        arguments: Map<String, String>
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val url = server.endpointUrl.trim()
+        if (url.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("MCP endpoint URL is empty"))
+        }
+        runCatching {
+            val jsonArgs = JSONObject().apply {
+                arguments.forEach { (k, v) -> put(k, v) }
+            }
+            callToolInternal(server, toolName, jsonArgs)
+        }
+    }
 
     suspend fun callTool(
         server: McpServerConfig,
@@ -99,34 +110,42 @@ class McpClient {
         }
 
         runCatching {
-            val params = JSONObject().apply {
-                put("name", toolName)
-                put("arguments", arguments)
-            }
-            val rpcResponse = sendJsonRpc(server, "tools/call", params)
-            if (rpcResponse.has("error")) {
-                val errObj = rpcResponse.getJSONObject("error")
-                throw IllegalStateException(
-                    "MCP Error ${errObj.optInt("code")}: ${errObj.optString("message")}"
-                )
-            }
-            val resultObj = rpcResponse.optJSONObject("result") ?: JSONObject()
-            val contentArray = resultObj.optJSONArray("content")
-            if (contentArray != null && contentArray.length() > 0) {
-                val combined = buildString {
-                    for (i in 0 until contentArray.length()) {
-                        val item = contentArray.optJSONObject(i) ?: continue
-                        val text = item.optString("text")
-                        if (text.isNotBlank()) {
-                            if (isNotEmpty()) append("\n")
-                            append(text)
-                        }
+            callToolInternal(server, toolName, arguments)
+        }
+    }
+
+    private fun callToolInternal(
+        server: McpServerConfig,
+        toolName: String,
+        arguments: JSONObject
+    ): String {
+        val params = JSONObject().apply {
+            put("name", toolName)
+            put("arguments", arguments)
+        }
+        val rpcResponse = sendJsonRpc(server, "tools/call", params)
+        if (rpcResponse.has("error")) {
+            val errObj = rpcResponse.getJSONObject("error")
+            throw IllegalStateException(
+                "MCP Error ${errObj.optInt("code")}: ${errObj.optString("message")}"
+            )
+        }
+        val resultObj = rpcResponse.optJSONObject("result") ?: JSONObject()
+        val contentArray = resultObj.optJSONArray("content")
+        if (contentArray != null && contentArray.length() > 0) {
+            val combined = buildString {
+                for (i in 0 until contentArray.length()) {
+                    val item = contentArray.optJSONObject(i) ?: continue
+                    val text = item.optString("text")
+                    if (text.isNotBlank()) {
+                        if (isNotEmpty()) append("\n")
+                        append(text)
                     }
                 }
-                if (combined.isNotBlank()) return@runCatching combined
             }
-            resultObj.toString()
+            if (combined.isNotBlank()) return combined
         }
+        return resultObj.toString()
     }
 
     private fun sendJsonRpc(
@@ -134,6 +153,7 @@ class McpClient {
         method: String,
         params: JSONObject
     ): JSONObject {
+        val endpoint = server.endpointUrl.trim()
         val rpcBody = JSONObject().apply {
             put("jsonrpc", "2.0")
             put("id", requestIdSeq.getAndIncrement())
@@ -142,10 +162,14 @@ class McpClient {
         }
 
         val builder = Request.Builder()
-            .url(server.endpointUrl.trim())
+            .url(endpoint)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
             .post(rpcBody.toString().toRequestBody(JSON_MEDIA_TYPE))
+
+        sessionIds[endpoint]?.let { sid ->
+            builder.header("Mcp-Session-Id", sid)
+        }
 
         val key = server.apiKey.trim()
         if (key.isNotEmpty()) {
@@ -161,6 +185,9 @@ class McpClient {
         }
 
         client.newCall(builder.build()).execute().use { response ->
+            response.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() }?.let { sid ->
+                sessionIds[endpoint] = sid
+            }
             if (!response.isSuccessful) {
                 throw IllegalStateException("HTTP ${response.code}: ${response.message}")
             }

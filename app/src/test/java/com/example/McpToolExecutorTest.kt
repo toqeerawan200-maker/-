@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.data.local.BookMetaEntity
+import com.example.data.local.BookPageEntity
 import com.example.data.local.McpServerEntity
 import com.example.data.local.PassageEntity
 import com.example.data.local.ResearchHistoryEntity
@@ -19,6 +21,8 @@ class McpToolExecutorTest {
 
     private class FakeScholarlyDao : ScholarlyDao {
         private val passages = MutableStateFlow<List<PassageEntity>>(emptyList())
+        private val books = MutableStateFlow<List<BookMetaEntity>>(emptyList())
+        private val bookPages = MutableStateFlow<List<BookPageEntity>>(emptyList())
         private val history = MutableStateFlow<List<ResearchHistoryEntity>>(emptyList())
         private val servers = MutableStateFlow<List<McpServerEntity>>(emptyList())
 
@@ -41,6 +45,49 @@ class McpToolExecutorTest {
             val map = passages.value.associateBy { it.id }.toMutableMap()
             items.forEach { map[it.id] = it }
             passages.value = map.values.toList()
+        }
+
+        override fun observeAllBooks(): Flow<List<BookMetaEntity>> = books
+
+        override suspend fun getBookById(bookId: String): BookMetaEntity? =
+            books.value.firstOrNull { it.id == bookId }
+
+        override suspend fun getBookByTitle(bookTitle: String): BookMetaEntity? =
+            books.value.firstOrNull { it.title == bookTitle }
+
+        override suspend fun countBooks(): Int = books.value.size
+
+        override suspend fun upsertBookMeta(meta: BookMetaEntity) {
+            val map = books.value.associateBy { it.id }.toMutableMap()
+            map[meta.id] = meta
+            books.value = map.values.toList()
+        }
+
+        override suspend fun insertBookPages(pages: List<BookPageEntity>) {
+            val map = bookPages.value.associateBy { it.id }.toMutableMap()
+            pages.forEach { map[it.id] = it }
+            bookPages.value = map.values.toList()
+        }
+
+        override suspend fun getBookPage(bookId: String, pageNumber: Int): BookPageEntity? =
+            bookPages.value.firstOrNull { it.bookId == bookId && it.pageNumber == pageNumber }
+
+        override suspend fun getImportedBooks(): List<BookMetaEntity> =
+            books.value.filter { it.formatId != "corpus" }
+
+        override suspend fun searchBookPagesByKeyword(keyword: String, limit: Int): List<BookPageEntity> =
+            bookPages.value.filter {
+                it.arabicText.contains(keyword, ignoreCase = true) ||
+                    it.urduText.contains(keyword, ignoreCase = true) ||
+                    it.chapterTitle.contains(keyword, ignoreCase = true)
+            }.take(limit)
+
+        override suspend fun deletePagesForBook(bookId: String) {
+            bookPages.value = bookPages.value.filterNot { it.bookId == bookId }
+        }
+
+        override suspend fun deleteBookMeta(bookId: String) {
+            books.value = books.value.filterNot { it.id == bookId }
         }
 
         override fun observeHistory(): Flow<List<ResearchHistoryEntity>> =
@@ -156,5 +203,64 @@ class McpToolExecutorTest {
         )
         assertTrue(emptyOutcome.retrievedPassages.isEmpty())
         assertEquals(0, emptyOutcome.toolResult.matchedCount)
+    }
+
+    @Test
+    fun `search_connected_libraries retrieves Aqidah Kalam and imported PDF book pages`() = runTest {
+        dao.insertPassages(
+            listOf(
+                PassageEntity(
+                    id = "ak_tahawiyyah_test",
+                    sourceId = "aqidah_kalam",
+                    categoryId = "aqidah",
+                    schoolOfThought = "عقائدِ اہلِ سنت",
+                    bookTitle = "العقيدة الطحاوية",
+                    author = "امام ابو جعفر الطحاوی",
+                    volumeAndPage = "ص 14",
+                    arabicSnippet = "إِنَّ اللَّهَ وَاحِدٌ لَا شَرِيكَ لَهُ",
+                    urduTranslation = "اللہ تعالیٰ یکتا ہے، اس کا کوئی شریک نہیں۔",
+                    keywordsJoined = "توحید|عقیدہ|طحاویہ"
+                )
+            )
+        )
+        dao.upsertBookMeta(
+            BookMetaEntity(
+                id = "pdf_kalam_1",
+                title = "شرح العقائد النسفیہ (PDF)",
+                author = "علامہ تفتازانی",
+                sourceId = "user_books",
+                categoryId = "aqidah",
+                schoolOfThought = "ماتریدیہ",
+                totalPages = 120,
+                formatId = "pdf"
+            )
+        )
+        dao.insertBookPages(
+            listOf(
+                BookPageEntity(
+                    id = "pdf_kalam_1_p_42",
+                    bookId = "pdf_kalam_1",
+                    pageNumber = 42,
+                    chapterTitle = "باب صفات الباری",
+                    arabicText = "حقائق الأشياء ثابتة والعلم بها متحقق خلافا للسوفسطائية",
+                    urduText = "اشیاء کے حقائق ثابت ہیں اور ان کا علم متحقق ہے۔",
+                    volumeAndPage = "صفحہ 42 از 120"
+                )
+            )
+        )
+
+        val aqidahOutcome = executor.executeToolCall(
+            toolName = "search_connected_libraries",
+            arguments = mapOf("query" to "عقیدہ طحاویہ توحید"),
+            filters = SearchFilters()
+        )
+        assertTrue(aqidahOutcome.retrievedPassages.any { it.id == "ak_tahawiyyah_test" })
+
+        val pdfOutcome = executor.executeToolCall(
+            toolName = "search_connected_libraries",
+            arguments = mapOf("query" to "حقائق الأشياء السوفسطائية"),
+            filters = SearchFilters()
+        )
+        assertTrue(pdfOutcome.retrievedPassages.any { it.id == "userpage_pdf_kalam_1_p_42" })
     }
 }

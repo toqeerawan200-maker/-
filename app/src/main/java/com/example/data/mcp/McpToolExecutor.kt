@@ -1,9 +1,12 @@
 package com.example.data.mcp
 
 import com.example.data.connectors.AlJamiConnector
+import com.example.data.connectors.AqidahKalamConnector
+import com.example.data.connectors.ImportedBooksConnector
 import com.example.data.connectors.LibraryConnector
 import com.example.data.connectors.ScholarlyArchiveConnector
 import com.example.data.connectors.ShamelaConnector
+import com.example.data.connectors.TurathConnector
 import com.example.data.connectors.VectorSearchRetriever
 import com.example.data.local.McpServerEntity
 import com.example.data.local.ScholarlyDao
@@ -18,7 +21,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 class McpToolExecutor(
     private val dao: ScholarlyDao,
@@ -28,33 +33,40 @@ class McpToolExecutor(
     private val mapAdapter = moshi.adapter<Map<String, Any?>>(
         Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
     )
+    private val shamelaConnector = ShamelaConnector(dao)
     private val alJamiConnector = AlJamiConnector(dao)
+    private val turathConnector = TurathConnector(dao)
+    private val aqidahKalamConnector = AqidahKalamConnector(dao)
+    private val importedBooksConnector = ImportedBooksConnector(dao)
     private val secondaryConnectors: List<LibraryConnector> = listOf(
-        ShamelaConnector(dao),
+        shamelaConnector,
+        turathConnector,
+        aqidahKalamConnector,
         ScholarlyArchiveConnector(dao)
     )
     private val alJamiRetriever = VectorSearchRetriever(listOf(alJamiConnector))
     private val secondaryRetriever = VectorSearchRetriever(secondaryConnectors)
+    private val unreachableRemoteMcpCache = ConcurrentHashMap<String, Boolean>()
 
     suspend fun ensureDefaultServersSeeded() = withContext(Dispatchers.IO) {
-        if (dao.countMcpServers() > 0) return@withContext
+        val existingIds = dao.getMcpServers().map { it.id }.toSet()
         val defaults = listOf(
             McpServerEntity(
                 id = "mcp_al_jami_default",
-                nameUrdu = "الجامع الکبیر (Al-Jami')",
+                nameUrdu = "الجامع الکبیر (aljam3.com)",
                 sourceId = LibrarySource.AL_JAMI.id,
-                endpointUrl = "",
+                endpointUrl = AlJamiConnector.MCP_URL,
                 apiKey = "",
                 authHeaderName = "Authorization",
                 isEnabled = true,
                 isPrimaryDefault = true,
                 isCustom = false,
                 connectionStateName = McpConnectionState.LOCAL_INDEX.name,
-                lastStatusDetail = "بنیادی ڈیفالٹ MCP ماخذ (مقامی انڈیکس فعال)"
+                lastStatusDetail = "بنیادی ماخذ (aljam3.com + مقامی انڈیکس)"
             ),
             McpServerEntity(
                 id = "mcp_shamela_default",
-                nameUrdu = "مکتبہ شاملہ (Shamela MCP)",
+                nameUrdu = "مکتبہ شاملہ (shamela.ws)",
                 sourceId = LibrarySource.SHAMELA.id,
                 endpointUrl = "",
                 apiKey = "",
@@ -63,7 +75,33 @@ class McpToolExecutor(
                 isPrimaryDefault = false,
                 isCustom = false,
                 connectionStateName = McpConnectionState.LOCAL_INDEX.name,
-                lastStatusDetail = "مقامی شاملہ انڈیکس فعال"
+                lastStatusDetail = "شاملہ ویب و مقامی انڈیکس فعال"
+            ),
+            McpServerEntity(
+                id = "mcp_turath_default",
+                nameUrdu = "التراث لائبریری (turath.io)",
+                sourceId = LibrarySource.TURATH.id,
+                endpointUrl = "",
+                apiKey = "",
+                authHeaderName = "Authorization",
+                isEnabled = true,
+                isPrimaryDefault = false,
+                isCustom = false,
+                connectionStateName = McpConnectionState.LOCAL_INDEX.name,
+                lastStatusDetail = "التراث (turath.io) لائیو و مقامی انڈیکس فعال"
+            ),
+            McpServerEntity(
+                id = "mcp_aqidah_default",
+                nameUrdu = "مکتبہ عقائد و علمِ کلام (اہلِ سنت)",
+                sourceId = LibrarySource.AQIDAH_KALAM.id,
+                endpointUrl = "",
+                apiKey = "",
+                authHeaderName = "Authorization",
+                isEnabled = true,
+                isPrimaryDefault = false,
+                isCustom = false,
+                connectionStateName = McpConnectionState.LOCAL_INDEX.name,
+                lastStatusDetail = "عقائدِ طحاویہ، نسفیہ، الابانہ و کتبِ علمِ کلام فعال"
             ),
             McpServerEntity(
                 id = "mcp_archives_default",
@@ -78,8 +116,11 @@ class McpToolExecutor(
                 connectionStateName = McpConnectionState.LOCAL_INDEX.name,
                 lastStatusDetail = "متصل علمی ذخائر فعال"
             )
-        )
-        dao.insertMcpServers(defaults)
+        ).filter { it.id !in existingIds }
+
+        if (defaults.isNotEmpty()) {
+            dao.insertMcpServers(defaults)
+        }
     }
 
     suspend fun testServerConnection(server: McpServerConfig): McpServerConfig {
@@ -102,11 +143,13 @@ class McpToolExecutor(
             return updated
         }
 
+        unreachableRemoteMcpCache.remove(server.endpointUrl.trim())
         val handshake = mcpClient.testAndDiscoverTools(server)
         val updated = server.copy(
             connectionState = if (handshake.reachable) {
                 McpConnectionState.CONNECTED
             } else {
+                unreachableRemoteMcpCache[server.endpointUrl.trim()] = true
                 McpConnectionState.DISCONNECTED
             },
             lastStatusDetail = handshake.detailMessage,
@@ -184,34 +227,41 @@ class McpToolExecutor(
             )
         }
 
-        // 1. Try active external MCP endpoint if configured
-        if (alJamiServer.endpointUrl.isNotBlank()) {
-            val remoteArgs = JSONObject().apply {
+        // 1. Try active external MCP endpoint only if not already cached as unreachable this session
+        val endpoint = alJamiServer.endpointUrl.trim()
+        if (endpoint.isNotBlank() && query.isNotBlank() && unreachableRemoteMcpCache[endpoint] != true) {
+            val remoteArgs = buildMap<String, String> {
                 put("query", query)
                 categoryStr?.let { put("category", it) }
                 authorStr?.let { put("author", it) }
             }
-            val remoteCall = mcpClient.callTool(alJamiServer, "search_aljami", remoteArgs)
-            if (remoteCall.isSuccess) {
+            val remoteCall = withTimeoutOrNull(3500L) {
+                mcpClient.callTool(alJamiServer, "search_aljami", remoteArgs)
+            }
+
+            if (remoteCall != null && remoteCall.isSuccess) {
                 val rawText = remoteCall.getOrThrow()
-                updateServerStatus(alJamiServer, McpConnectionState.CONNECTED, "لائیو MCP جواب موصول ہوا")
+                updateServerStatus(alJamiServer, McpConnectionState.CONNECTED, "لائیو جواب موصول ہوا")
                 val parsed = parsePassagesFromMcpPayload(rawText, LibrarySource.AL_JAMI)
-                return McpToolExecutionOutcome(
-                    toolResult = McpToolCallResult(
-                        toolName = "search_aljami",
-                        serverName = alJamiServer.nameUrdu,
-                        isRemote = true,
-                        success = true,
-                        payloadJson = rawText,
-                        matchedCount = parsed.size
-                    ),
-                    retrievedPassages = parsed
-                )
+                if (parsed.isNotEmpty()) {
+                    return McpToolExecutionOutcome(
+                        toolResult = McpToolCallResult(
+                            toolName = "search_aljami",
+                            serverName = alJamiServer.nameUrdu,
+                            isRemote = true,
+                            success = true,
+                            payloadJson = rawText,
+                            matchedCount = parsed.size
+                        ),
+                        retrievedPassages = parsed
+                    )
+                }
             } else {
+                unreachableRemoteMcpCache[endpoint] = true
                 updateServerStatus(
                     alJamiServer,
-                    McpConnectionState.DISCONNECTED,
-                    "ریموٹ MCP ناکام — مقامی انڈیکس استعمال ہوا"
+                    McpConnectionState.LOCAL_INDEX,
+                    "مقامی تیز انڈیکس + aljam3.com ویب لنکس فعال"
                 )
             }
         }
@@ -250,24 +300,23 @@ class McpToolExecutor(
         val alJamiServer = servers.firstOrNull { it.isPrimaryDefault || it.source == LibrarySource.AL_JAMI }
 
         if (alJamiServer != null && alJamiServer.isEnabled && alJamiServer.endpointUrl.isNotBlank()) {
-            val remoteArgs = JSONObject().apply {
-                arguments.forEach { (k, v) -> put(k, v) }
-            }
-            val remoteCall = mcpClient.callTool(alJamiServer, "get_aljami_reference", remoteArgs)
+            val remoteCall = mcpClient.callTool(alJamiServer, "get_aljami_reference", arguments)
             if (remoteCall.isSuccess) {
                 val raw = remoteCall.getOrThrow()
                 val parsed = parsePassagesFromMcpPayload(raw, LibrarySource.AL_JAMI)
-                return McpToolExecutionOutcome(
-                    toolResult = McpToolCallResult(
-                        toolName = "get_aljami_reference",
-                        serverName = alJamiServer.nameUrdu,
-                        isRemote = true,
-                        success = true,
-                        payloadJson = raw,
-                        matchedCount = parsed.size
-                    ),
-                    retrievedPassages = parsed
-                )
+                if (parsed.isNotEmpty()) {
+                    return McpToolExecutionOutcome(
+                        toolResult = McpToolCallResult(
+                            toolName = "get_aljami_reference",
+                            serverName = alJamiServer.nameUrdu,
+                            isRemote = true,
+                            success = true,
+                            payloadJson = raw,
+                            matchedCount = parsed.size
+                        ),
+                        retrievedPassages = parsed
+                    )
+                }
             }
         }
 
@@ -313,16 +362,18 @@ class McpToolExecutor(
         }
 
         val remoteResults = otherServers
-            .filter { it.endpointUrl.isNotBlank() }
+            .filter { it.endpointUrl.isNotBlank() && unreachableRemoteMcpCache[it.endpointUrl.trim()] != true }
             .map { server ->
                 async {
-                    val toolArgs = JSONObject().put("query", query)
-                    val res = mcpClient.callTool(server, "search_connected_libraries", toolArgs)
-                    if (res.isSuccess) {
-                        updateServerStatus(server, McpConnectionState.CONNECTED, "لائیو MCP جواب موصول ہوا")
+                    val res = withTimeoutOrNull(3500L) {
+                        mcpClient.callTool(server, "search_connected_libraries", mapOf("query" to query))
+                    }
+                    if (res != null && res.isSuccess) {
+                        updateServerStatus(server, McpConnectionState.CONNECTED, "لائیو جواب موصول ہوا")
                         parsePassagesFromMcpPayload(res.getOrThrow(), server.source)
                     } else {
-                        updateServerStatus(server, McpConnectionState.DISCONNECTED, "ریموٹ رابطہ منقطع")
+                        unreachableRemoteMcpCache[server.endpointUrl.trim()] = true
+                        updateServerStatus(server, McpConnectionState.LOCAL_INDEX, "مقامی انڈیکس فعال")
                         emptyList()
                     }
                 }
@@ -335,21 +386,44 @@ class McpToolExecutor(
             enabledLocalSources
         }
 
-        val localMatches = if (effectiveSources.isNotEmpty()) {
-            secondaryRetriever.retrieve(
-                query = query,
-                filters = filters.copy(selectedSources = effectiveSources)
-            )
-        } else {
-            emptyList()
+        val localMatchesAsync = async {
+            if (effectiveSources.isNotEmpty()) {
+                secondaryRetriever.retrieve(
+                    query = query,
+                    filters = filters.copy(selectedSources = effectiveSources)
+                )
+            } else {
+                emptyList()
+            }
         }
 
-        val combined = (remoteResults + localMatches).distinctBy { it.id }
+        val turathLiveAsync = async {
+            val turathEnabled = LibrarySource.TURATH in enabledLocalSources &&
+                (filters.selectedSources.isEmpty() || LibrarySource.TURATH in filters.selectedSources)
+            if (turathEnabled && query.length >= 3) {
+                turathConnector.searchLivePassages(query)
+            } else {
+                emptyList()
+            }
+        }
+
+        val importedBooksAsync = async {
+            val userBooksAllowed = filters.selectedSources.isEmpty() ||
+                LibrarySource.USER_BOOKS in filters.selectedSources
+            if (userBooksAllowed && query.isNotBlank()) {
+                importedBooksConnector.searchImportedBooks(query)
+            } else {
+                emptyList()
+            }
+        }
+
+        val combined = (importedBooksAsync.await() + localMatchesAsync.await() + turathLiveAsync.await() + remoteResults)
+            .distinctBy { it.id }
 
         McpToolExecutionOutcome(
             toolResult = McpToolCallResult(
                 toolName = "search_connected_libraries",
-                serverName = "متصل MCP لائبریریاں",
+                serverName = "متصل لائبریریاں",
                 isRemote = remoteResults.isNotEmpty(),
                 success = true,
                 payloadJson = passagesToJsonPayload("search_connected_libraries", combined),
@@ -427,7 +501,10 @@ class McpToolExecutor(
                         urduTranslation = urdu.ifBlank { arabic },
                         keywords = emptyList(),
                         relevanceScore = 1.0,
-                        sourceUrl = item.optString("source_url").takeIf { it.isNotBlank() }
+                        sourceUrl = item.optString("source_url")
+                            .ifBlank { item.optString("url") }
+                            .ifBlank { item.optString("link") }
+                            .takeIf { it.startsWith("http://") || it.startsWith("https://") }
                     )
                 )
             }

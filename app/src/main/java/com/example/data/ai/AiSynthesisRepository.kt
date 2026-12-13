@@ -1,5 +1,6 @@
 package com.example.data.ai
 
+import android.content.Context
 import android.util.Log
 import com.example.data.mcp.McpToolExecutor
 import com.example.data.model.CitationClaim
@@ -47,6 +48,7 @@ import java.io.IOException
 
 data class AiSynthesisOutcome(
     val isFound: Boolean,
+    val unifiedAnswerUrdu: String? = null,
     val claims: List<CitationClaim>,
     val invokedMcpTools: List<String>,
     val modelUsed: String
@@ -63,15 +65,17 @@ interface AiRepository {
 }
 
 @OptIn(PublicPreviewAPI::class)
-class FirebaseAiSynthesisRepository : AiRepository {
+class FirebaseAiSynthesisRepository(
+    private val context: Context
+) : AiRepository {
     companion object {
         private const val TAG = "FirebaseAiSynthRepo"
         private const val PRIMARY_MODEL = "gemini-4-hydrogen"
         private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
         private const val TTS_PRIMARY_MODEL = "gemini-3.1-flash-tts-preview"
         private const val TTS_FALLBACK_MODEL = "gemini-3.8-flash-tts"
-        private const val PRIMARY_TIMEOUT_MS = 25_000L
-        private const val FALLBACK_TIMEOUT_MS = 35_000L
+        private const val PRIMARY_TIMEOUT_MS = 20_000L
+        private const val FALLBACK_TIMEOUT_MS = 25_000L
         private const val MAX_TOOL_ROUNDS = 4
 
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -90,25 +94,27 @@ class FirebaseAiSynthesisRepository : AiRepository {
     }
 
     private val systemInstructionText = """
-        آپ "الباحث" نامی ایک انتہائی محتاط، حوالہ لاک (Citation-Locked) اسلامی و علمی ریسرچ اسسٹنٹ ہیں۔
-        آپ کا تمام انحصار صرف MCP (Model Context Protocol) ٹولز کے ذریعے ملنے والے نصوص پر ہے:
-        1. ہر سوال کا جواب دینے سے پہلے لازماً `search_aljami` (الجامع الکبیر — بنیادی ڈیفالٹ ماخذ) اور ضرورت کے مطابق `search_connected_libraries` اور `get_aljami_reference` ٹولز کال کریں۔
-        2. صرف وہی معلومات بیان کریں جو MCP ٹولز کے جواب میں موجود ہوں۔ اپنے ذہن یا عمومی یادداشت سے کوئی کتاب، جلد، صفحہ نمبر یا عربی عبارت ہرگز شامل نہ کریں۔
-        3. اگر MCP ٹولز سے کوئی مماثل حوالہ نہ ملے (`total_matches: 0`) تو جواب میں `found: false` رکھیں۔
-        4. آخری جواب خالص JSON فارمیٹ میں (بغیر markdown یا تمہید کے) اس ڈھانچے پر دیں:
+        آپ "الباحث" نامی ایک مستند، محققانہ اور حوالہ لاک (Citation-Locked) اسلامی علمی ریسرچ اسسٹنٹ ہیں۔
+        آپ کا تمام انحصار صرف متصل کتب خانوں (`search_aljami`, `search_connected_libraries`, `get_aljami_reference` — بشمول الجامع الکبیر، مکتبہ شاملہ، التراث، مکتبہ عقائد و علمِ کلامِ اہلِ سنت، اور صارف کی شامل کردہ PDF/کتب) سے ملنے والے نصوص پر ہے:
+        1. ہر سوال کا جواب دینے سے پہلے لازماً کتب خانوں کی سرچ کال کریں اور ضرورت کے مطابق `get_aljami_reference` سے مکمل عبارت حاصل کریں۔
+        2. اہلِ سنت والجماعت کی مستند و معتمد کتبِ عقائد و علمِ کلام (العقيدة الطحاوية، شرح العقائد النسفية، الإبانة، الفقه الأكبر، الاقتصاد في الاعتقاد، کتاب التوحيد)، صحاحِ ستہ، شروحِ حدیث، تفاسیر، فقہ، التراث اور صارف کی شامل کردہ کتب کو ترجیح دیتے ہوئے ایک مربوط، سلیس، خوبصورت اور مفصل تحقیقی مضمون تحریر کریں۔
+        3. صرف وہی معلومات بیان کریں جو کتب خانوں کے جواب میں موجود ہوں۔ اپنے ذہن سے کوئی کتاب، جلد، صفحہ نمبر، عربی عبارت یا فرضی ویب لنک ہرگز شامل نہ کریں۔
+        4. اگر کوئی مماثل حوالہ نہ ملے (`total_matches: 0`) تو جواب میں `found: false` رکھیں۔
+        5. آخری جواب خالص JSON فارمیٹ میں (بغیر markdown یا تمہید کے) اس ڈھانچے پر دیں:
         {
           "found": true,
+          "unifiedAnswerUrdu": "خوبصورت علمی تحریری انداز میں مربوط، مفصل اور تجزیاتی پورا جواب (مقدمہ، مستند دلائل بمع حوالہ نمبر [1]، [2] اور علمی نتیجہ — تمام نکات ایک ہی مسلسل مضمون کی صورت میں)",
           "claims": [
             {
-              "reference_id": "MCP ٹول سے ملنے والا reference_id",
-              "urduParagraph": "مستند اردو علمی خلاصہ [1]",
+              "reference_id": "ٹول سے ملنے والا reference_id",
+              "urduParagraph": "حوالہ کا علمی خلاصہ و وضاحت [1]",
               "bookTitle": "کتاب کا صحیح نام",
               "author": "مصنف کا نام",
               "volumeAndPage": "جلد و صفحہ نمبر",
               "arabicSnippet": "اصل عربی عبارت مع حرکات",
               "urduTranslation": "اردو ترجمہ",
-              "sourceId": "al_jami | shamela | archives",
-              "categoryId": "tafsir | hadith | fiqh | tarikh | lughat",
+              "sourceId": "al_jami | shamela | turath | aqidah_kalam | user_books | archives",
+              "categoryId": "aqidah | tafsir | hadith | fiqh | tarikh | lughat",
               "schoolOfThought": "مکتبِ فکر"
             }
           ]
@@ -120,7 +126,7 @@ class FirebaseAiSynthesisRepository : AiRepository {
             listOf(
                 FunctionDeclaration(
                     name = "search_aljami",
-                    description = "Search books, chapters, and exact Arabic/Urdu text snippets inside Al-Jami' (الجامع الکبیر), the primary default Islamic library MCP source.",
+                    description = "Search books, chapters, and exact Arabic/Urdu text snippets inside Al-Jami' (الجامع الکبیر / aljam3.com), the primary default Islamic library MCP source.",
                     parameters = mapOf(
                         "query" to Schema.string(description = "Search query in Urdu or Arabic"),
                         "category" to Schema.string(description = "Optional category: tafsir, hadith, fiqh, tarikh, lughat"),
@@ -139,7 +145,7 @@ class FirebaseAiSynthesisRepository : AiRepository {
                 ),
                 FunctionDeclaration(
                     name = "search_connected_libraries",
-                    description = "Query additional connected MCP library servers simultaneously (Shamela, Hadith, Tafsir, and custom user MCP servers).",
+                    description = "Query additional connected MCP library servers simultaneously (Shamela / shamela.ws, Hadith, Tafsir, and custom user MCP servers).",
                     parameters = mapOf(
                         "query" to Schema.string(description = "Search query in Urdu or Arabic"),
                         "library_filter" to Schema.string(description = "Optional library filter such as shamela or archives")
@@ -171,8 +177,8 @@ class FirebaseAiSynthesisRepository : AiRepository {
         return Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
-                temperature = 0.15f
-                maxOutputTokens = 4096
+                temperature = 0.2f
+                maxOutputTokens = 8192
                 this.thinkingConfig = thinkingConfig {
                     this.thinkingLevel = thinkingLevel
                 }
@@ -265,6 +271,11 @@ class FirebaseAiSynthesisRepository : AiRepository {
         filters: SearchFilters,
         mcpToolExecutor: McpToolExecutor
     ): AiSynthesisOutcome = withContext(Dispatchers.IO) {
+        if (!FirebaseSafetyHelper.isFirebaseAvailable(context)) {
+            Log.w(TAG, "FirebaseApp unavailable; executing direct verified MCP retrieval without LLM synthesis")
+            return@withContext runDirectMcpFallback(query, filters, mcpToolExecutor, modelLabel = "mcp-direct-verified")
+        }
+
         val history = mutableListOf(
             content("user") {
                 text(buildUserResearchPrompt(query, filters))
@@ -276,69 +287,77 @@ class FirebaseAiSynthesisRepository : AiRepository {
         var lastUsedModel = PRIMARY_MODEL
         var finalRawText = ""
 
-        for (round in 0 until MAX_TOOL_ROUNDS) {
-            val (primary, fallback) = if (round == 0) {
-                primaryForcedToolModel to fallbackForcedToolModel
-            } else {
-                primaryAutoModel to fallbackAutoModel
-            }
-
-            val roundResult = runWithFallback(primary, fallback) { model, usedName ->
-                val textBuffer = StringBuilder()
-                val functionCalls = mutableListOf<FunctionCallPart>()
-
-                model.generateContentStream(history.toList()).collect { chunk ->
-                    chunk.text?.let { delta ->
-                        if (delta.isNotEmpty()) textBuffer.append(delta)
-                    }
-                    if (chunk.functionCalls.isNotEmpty()) {
-                        functionCalls.addAll(chunk.functionCalls)
-                    }
+        try {
+            for (round in 0 until MAX_TOOL_ROUNDS) {
+                val (primary, fallback) = if (round == 0) {
+                    primaryForcedToolModel to fallbackForcedToolModel
+                } else {
+                    primaryAutoModel to fallbackAutoModel
                 }
-                Triple(textBuffer.toString().trim(), functionCalls.toList(), usedName)
-            }
 
-            lastUsedModel = roundResult.third
-            val functionCalls = roundResult.second
+                val roundResult = runWithFallback(primary, fallback) { model, usedName ->
+                    val textBuffer = StringBuilder()
+                    val functionCalls = mutableListOf<FunctionCallPart>()
 
-            if (functionCalls.isEmpty()) {
-                finalRawText = roundResult.first
-                break
-            }
-
-            history.add(
-                content("model") {
-                    functionCalls.forEach { part(it) }
+                    model.generateContentStream(history.toList()).collect { chunk ->
+                        chunk.text?.let { delta ->
+                            if (delta.isNotEmpty()) textBuffer.append(delta)
+                        }
+                        if (chunk.functionCalls.isNotEmpty()) {
+                            functionCalls.addAll(chunk.functionCalls)
+                        }
+                    }
+                    Triple(textBuffer.toString().trim(), functionCalls.toList(), usedName)
                 }
-            )
 
-            val responseParts = mutableListOf<FunctionResponsePart>()
-            for (fc in functionCalls) {
-                invokedTools.add(fc.name)
-                val argsMap = jsonArgsToStringMap(fc.args)
-                val outcome = mcpToolExecutor.executeToolCall(
-                    toolName = fc.name,
-                    arguments = argsMap,
-                    filters = filters
+                lastUsedModel = roundResult.third
+                val functionCalls = roundResult.second
+
+                if (functionCalls.isEmpty()) {
+                    finalRawText = roundResult.first
+                    break
+                }
+
+                history.add(
+                    content("model") {
+                        functionCalls.forEach { part(it) }
+                    }
                 )
-                collectedPassages.addAll(outcome.retrievedPassages)
 
-                responseParts.add(
-                    FunctionResponsePart(
-                        name = fc.name,
-                        response = JsonObject(
-                            mapOf("result" to JsonPrimitive(outcome.toolResult.payloadJson))
-                        ),
-                        id = fc.id
+                val responseParts = mutableListOf<FunctionResponsePart>()
+                for (fc in functionCalls) {
+                    invokedTools.add(fc.name)
+                    val argsMap = jsonArgsToStringMap(fc.args)
+                    val outcome = mcpToolExecutor.executeToolCall(
+                        toolName = fc.name,
+                        arguments = argsMap,
+                        filters = filters
                     )
+                    collectedPassages.addAll(outcome.retrievedPassages)
+
+                    responseParts.add(
+                        FunctionResponsePart(
+                            name = fc.name,
+                            response = JsonObject(
+                                mapOf("result" to JsonPrimitive(outcome.toolResult.payloadJson))
+                            ),
+                            id = fc.id
+                        )
+                    )
+                }
+
+                history.add(
+                    content("user") {
+                        responseParts.forEach { part(it) }
+                    }
                 )
             }
-
-            history.add(
-                content("user") {
-                    responseParts.forEach { part(it) }
-                }
-            )
+        } catch (e: IOException) {
+            Log.w(TAG, "Network unavailable during AI synthesis; falling back to verified local library retrieval", e)
+            return@withContext runDirectMcpFallback(query, filters, mcpToolExecutor, modelLabel = "offline-verified")
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Firebase AI state error; falling back to direct verified retrieval safely", e)
+            return@withContext runDirectMcpFallback(query, filters, mcpToolExecutor, modelLabel = "direct-verified")
         }
 
         // Strict Citation Lock: Refuse to answer if MCP tools returned zero grounded matches
@@ -360,9 +379,46 @@ class FirebaseAiSynthesisRepository : AiRepository {
         )
     }
 
+    private suspend fun runDirectMcpFallback(
+        query: String,
+        filters: SearchFilters,
+        mcpToolExecutor: McpToolExecutor,
+        modelLabel: String
+    ): AiSynthesisOutcome {
+        val invoked = mutableListOf<String>()
+        val collected = mutableListOf<LibraryPassage>()
+
+        val alJami = mcpToolExecutor.executeToolCall("search_aljami", mapOf("query" to query), filters)
+        invoked.add("search_aljami")
+        collected.addAll(alJami.retrievedPassages)
+
+        val connected = mcpToolExecutor.executeToolCall("search_connected_libraries", mapOf("query" to query), filters)
+        invoked.add("search_connected_libraries")
+        collected.addAll(connected.retrievedPassages)
+
+        val unique = collected.distinctBy { it.id }
+        if (unique.isEmpty()) {
+            return AiSynthesisOutcome(
+                isFound = false,
+                claims = emptyList(),
+                invokedMcpTools = invoked,
+                modelUsed = modelLabel
+            )
+        }
+        return parseMcpGroundedAnswer(
+            rawText = "",
+            mcpPassages = unique,
+            invokedTools = invoked,
+            modelUsed = modelLabel
+        )
+    }
+
     override suspend fun synthesizeTtsPcm(scriptText: String): Result<ByteArray> =
         withContext(Dispatchers.IO) {
             runCatching {
+                if (!FirebaseSafetyHelper.isFirebaseAvailable(context)) {
+                    throw IllegalStateException("اس بلڈ میں Firebase AI TTS فعال نہیں ہے")
+                }
                 val cleanScript = scriptText.trim().take(3000)
                 if (cleanScript.isEmpty()) {
                     throw IllegalArgumentException("آڈیو اسکرپٹ خالی ہے")
@@ -414,7 +470,9 @@ class FirebaseAiSynthesisRepository : AiRepository {
             filters.selectedCategory?.let { sb.appendLine("- شعبہ: ${it.id}") }
             filters.selectedAuthor?.let { sb.appendLine("- مصنف: $it") }
         }
-        sb.appendLine("پہلے `search_aljami` اور ضرورت ہو تو `search_connected_libraries` اور `get_aljami_reference` استعمال کر کے حوالہ جات حاصل کریں، پھر صرف انہی کی بنیاد پر JSON جواب دیں۔")
+        sb.appendLine("ہدایات:")
+        sb.appendLine("- پہلے `search_aljami` اور `search_connected_libraries` (اور ضرورت کے مطابق `get_aljami_reference`) کال کر کے مستند حوالہ جات حاصل کریں۔")
+        sb.appendLine("- اہلِ سنت والجماعت کی معتبر کتبِ تفسیر، حدیث، شروح اور فقہی مراجع کو ترجیح دیتے ہوئے مفصل، مدلل اور تجزیاتی علمی اردو جواب JSON فارمیٹ میں پیش کریں۔")
         return sb.toString()
     }
 
@@ -428,9 +486,11 @@ class FirebaseAiSynthesisRepository : AiRepository {
         if (jsonObj != null) {
             val found = jsonObj.optBoolean("found", false)
             val claimsArray = jsonObj.optJSONArray("claims") ?: JSONArray()
+            val unifiedAnswer = jsonObj.optString("unifiedAnswerUrdu").trim().takeIf { it.isNotBlank() }
             if (!found || claimsArray.length() == 0) {
                 return AiSynthesisOutcome(
                     isFound = false,
+                    unifiedAnswerUrdu = null,
                     claims = emptyList(),
                     invokedMcpTools = invokedTools,
                     modelUsed = modelUsed
@@ -470,8 +530,10 @@ class FirebaseAiSynthesisRepository : AiRepository {
             }
 
             if (parsedClaims.isNotEmpty()) {
+                val composedAnswer = unifiedAnswer ?: buildUnifiedProseFromClaims(parsedClaims)
                 return AiSynthesisOutcome(
                     isFound = true,
+                    unifiedAnswerUrdu = composedAnswer,
                     claims = parsedClaims,
                     invokedMcpTools = invokedTools,
                     modelUsed = modelUsed
@@ -479,23 +541,37 @@ class FirebaseAiSynthesisRepository : AiRepository {
             }
         }
 
-        // Strict fallback: synthesize directly from verified MCP tool passages only
-        val directClaims = mcpPassages.take(5).mapIndexed { index, p ->
+        // Strict fallback: synthesize a cohesive unified scholarly prose directly from verified passages
+        val directClaims = mcpPassages.take(6).mapIndexed { index, p ->
             val num = index + 1
+            val summary = buildString {
+                append("${p.bookTitle} (${p.volumeAndPage}) میں ${p.author} (${p.schoolOfThought}) ")
+                append("نے اس علمی نکتے پر صراحت فرمائی ہے: ${p.urduTranslation} [$num]")
+            }
             CitationClaim(
                 citationNumber = num,
-                urduParagraph = "${p.bookTitle} (${p.volumeAndPage}) میں ${p.author} بیان کرتے ہیں: ${p.urduTranslation} [$num]",
+                urduParagraph = summary,
                 passage = p
             )
         }
 
         return AiSynthesisOutcome(
             isFound = directClaims.isNotEmpty(),
+            unifiedAnswerUrdu = if (directClaims.isNotEmpty()) buildUnifiedProseFromClaims(directClaims) else null,
             claims = directClaims,
             invokedMcpTools = invokedTools,
             modelUsed = modelUsed
         )
     }
+
+    private fun buildUnifiedProseFromClaims(claims: List<CitationClaim>): String = buildString {
+        appendLine("متصل مستند کتب خانوں (الجامع الکبیر، مکتبہ شاملہ، التراث اور مکتبہ عقائد و علمِ کلام) کے تصدیق شدہ حوالہ جات کی روشنی میں اس موضوع کا جامع علمی و تحقیقی تجزیہ درج ذیل ہے:")
+        appendLine()
+        claims.forEach { claim ->
+            appendLine(claim.urduParagraph)
+            appendLine()
+        }
+    }.trim()
 
     private fun extractJsonObject(raw: String): JSONObject? {
         val cleaned = raw

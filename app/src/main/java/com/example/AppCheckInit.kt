@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.example.data.ai.FirebaseSafetyHelper
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
@@ -17,8 +18,10 @@ private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        // 1. Safely ensure FirebaseApp is initialized (prevents crashes if google-services.json is absent)
+        if (!FirebaseSafetyHelper.ensureInitialized(context)) {
+            Log.w(TAG, "FirebaseApp is not configured; skipping App Check setup safely.")
+            return
         }
 
         if (BuildConfig.DEBUG) {
@@ -59,7 +62,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 Log.e(TAG, "recaptcha_site_key string resource not found in package.")
             }
         }
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    } catch (t: Throwable) {
+        Log.e(TAG, "Failed to initialize Firebase App Check safely", t)
     }
 }

@@ -8,29 +8,47 @@ enum class LibrarySource(
     val arabicName: String,
     val endpointLabel: String
 ) {
-    SHAMELA(
-        id = "shamela",
-        urduName = "مکتبہ شاملہ",
-        arabicName = "المكتبة الشاملة",
-        endpointLabel = "shamela.ws/index-v4"
-    ),
     AL_JAMI(
         id = "al_jami",
         urduName = "الجامع الکبیر",
         arabicName = "الجامع الكبير",
-        endpointLabel = "jami-kabir.org/api"
+        endpointLabel = "aljam3.com"
+    ),
+    SHAMELA(
+        id = "shamela",
+        urduName = "مکتبہ شاملہ",
+        arabicName = "المكتبة الشاملة",
+        endpointLabel = "shamela.ws"
+    ),
+    TURATH(
+        id = "turath",
+        urduName = "التراث لائبریری",
+        arabicName = "مكتبة التراث",
+        endpointLabel = "turath.io"
+    ),
+    AQIDAH_KALAM(
+        id = "aqidah_kalam",
+        urduName = "مکتبہ عقائد و علمِ کلام",
+        arabicName = "مكتبة العقيدة وعلم الكلام",
+        endpointLabel = "اہلِ سنت و الجماعت"
     ),
     ARCHIVES(
         id = "archives",
         urduName = "متصل علمی ذخائر",
         arabicName = "المستودعات العلمية",
-        endpointLabel = "turath.io/archive"
+        endpointLabel = "islamic.archives"
+    ),
+    USER_BOOKS(
+        id = "user_books",
+        urduName = "شامل کردہ کتب (PDF/دستاویزات)",
+        arabicName = "الكتب المضافة",
+        endpointLabel = "مقامی کتب خانہ"
     ),
     GOOGLE_GROUNDING(
         id = "google_grounding",
         urduName = "گوگل سرچ گراؤنڈنگ",
         arabicName = "المصادر الموثقة على الويب",
-        endpointLabel = "google.search/grounding"
+        endpointLabel = "google.search"
     );
 
     companion object {
@@ -39,6 +57,7 @@ enum class LibrarySource(
 }
 
 enum class BookCategory(val id: String, val urduName: String) {
+    AQIDAH("aqidah", "عقائد و علمِ کلام"),
     TAFSIR("tafsir", "تفسیر"),
     HADITH("hadith", "حدیث"),
     FIQH("fiqh", "فقہ"),
@@ -49,6 +68,52 @@ enum class BookCategory(val id: String, val urduName: String) {
         fun fromId(id: String): BookCategory = entries.firstOrNull { it.id == id } ?: HADITH
     }
 }
+
+enum class BookFormat(val id: String, val urduLabel: String) {
+    CORPUS("corpus", "کتب خانہ نص"),
+    PDF("pdf", "PDF کتاب"),
+    EPUB("epub", "EPUB کتاب"),
+    DOCX("docx", "Word / DOCX"),
+    TEXT("text", "متنی کتاب (TXT)"),
+    JSON("json", "JSON انڈیکس");
+
+    companion object {
+        fun fromId(id: String): BookFormat = entries.firstOrNull { it.id == id } ?: CORPUS
+    }
+}
+
+data class LibraryBookItem(
+    val id: String,
+    val title: String,
+    val author: String,
+    val source: LibrarySource,
+    val category: BookCategory,
+    val schoolOfThought: String,
+    val totalPages: Int,
+    val format: BookFormat,
+    val localFilePath: String? = null,
+    val sourceUrl: String? = null
+)
+
+data class BookPageContent(
+    val bookId: String,
+    val pageNumber: Int,
+    val totalPages: Int,
+    val chapterTitle: String,
+    val arabicText: String,
+    val urduText: String,
+    val volumeAndPage: String,
+    val sourceUrl: String? = null
+)
+
+data class CatalogSearchHit(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val source: LibrarySource,
+    val webUrl: String,
+    val localBook: LibraryBookItem? = null
+)
 
 @JsonClass(generateAdapter = true)
 data class CorpusRecordDto(
@@ -61,7 +126,8 @@ data class CorpusRecordDto(
     val volumeAndPage: String,
     val arabicSnippet: String,
     val urduTranslation: String,
-    val keywords: List<String>
+    val keywords: List<String>,
+    val sourceUrl: String? = null
 )
 
 data class LibraryPassage(
@@ -101,6 +167,7 @@ data class ResearchResult(
     val query: String,
     val isFound: Boolean,
     val refusalMessage: String? = null,
+    val unifiedAnswerUrdu: String? = null,
     val claims: List<CitationClaim> = emptyList(),
     val groupedByBook: Map<String, List<LibraryPassage>> = emptyMap(),
     val groupedBySchool: Map<String, List<LibraryPassage>> = emptyMap(),

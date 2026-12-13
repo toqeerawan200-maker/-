@@ -5,36 +5,52 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
+import com.example.data.ai.FirebaseSafetyHelper
 import com.example.data.local.ResearchHistoryEntity
 import com.example.data.mcp.McpServerConfig
 import com.example.data.model.BookCategory
+import com.example.data.model.BookFormat
+import com.example.data.model.CatalogSearchHit
 import com.example.data.model.CitationClaim
 import com.example.data.model.ConnectorStatus
+import com.example.data.model.LibraryBookItem
 import com.example.data.model.LibraryPassage
 import com.example.data.model.LibrarySource
 import com.example.data.model.ResearchResult
 import com.example.data.model.SamplePrompt
 import com.example.data.model.SearchFilters
 import com.example.data.repository.ResearchRepository
+import com.example.data.settings.AppSettings
+import com.example.data.settings.FontStyleOption
+import com.example.data.settings.SettingsRepository
+import com.example.data.settings.ThemeMode
+import com.example.data.update.AppUpdateManager
+import com.example.data.update.GithubReleaseInfo
+import com.example.data.update.InstallLaunchResult
+import com.example.data.update.UpdateCheckResult
 import com.example.studio.AudioNarrationManager
 import com.example.studio.AudioStudioState
 import com.example.studio.VideoAspectFormat
 import com.example.studio.VideoLectureGenerator
 import com.example.studio.VideoSlideScene
+import com.example.ui.components.BookReaderUiState
+import com.example.ui.components.UpdateDialogState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class WorkspaceTab(val titleUrdu: String) {
     RESEARCH("تحقیق"),
     LIBRARIES("کتب خانہ"),
-    MCP("MCP کنکشنز"),
-    HISTORY("محفوظ تاریخ")
+    MCP("روابط"),
+    HISTORY("تاریخ"),
+    SETTINGS("سیٹنگز")
 }
 
 sealed interface ResearchUiState {
@@ -58,8 +74,13 @@ data class VideoStudioState(
 
 class ResearchViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ResearchRepository(application)
+    private val settingsRepository = SettingsRepository(application)
+    private val updateManager = AppUpdateManager(application)
+
     val audioManager = AudioNarrationManager(application, repository.aiRepository, viewModelScope)
     val videoGenerator = VideoLectureGenerator(application)
+
+    val isFirebaseReady: Boolean = FirebaseSafetyHelper.isFirebaseAvailable(application)
 
     private val _activeTab = MutableStateFlow(WorkspaceTab.RESEARCH)
     val activeTab: StateFlow<WorkspaceTab> = _activeTab.asStateFlow()
@@ -99,9 +120,39 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
     private val _mcpUploadStatus = MutableStateFlow<String?>(null)
     val mcpUploadStatus: StateFlow<String?> = _mcpUploadStatus.asStateFlow()
 
+    private val _libraryImportStatus = MutableStateFlow<String?>(null)
+    val libraryImportStatus: StateFlow<String?> = _libraryImportStatus.asStateFlow()
+
+    private val _isImportingBook = MutableStateFlow(false)
+    val isImportingBook: StateFlow<Boolean> = _isImportingBook.asStateFlow()
+
+    private val _catalogSearchHits = MutableStateFlow<List<CatalogSearchHit>>(emptyList())
+    val catalogSearchHits: StateFlow<List<CatalogSearchHit>> = _catalogSearchHits.asStateFlow()
+
+    private val _isSearchingCatalog = MutableStateFlow(false)
+    val isSearchingCatalog: StateFlow<Boolean> = _isSearchingCatalog.asStateFlow()
+
+    private val _cacheStatusMessage = MutableStateFlow<String?>(null)
+    val cacheStatusMessage: StateFlow<String?> = _cacheStatusMessage.asStateFlow()
+
+    private val _isRefreshingApis = MutableStateFlow(false)
+    val isRefreshingApis: StateFlow<Boolean> = _isRefreshingApis.asStateFlow()
+
+    private val _bookReaderState = MutableStateFlow(BookReaderUiState())
+    val bookReaderState: StateFlow<BookReaderUiState> = _bookReaderState.asStateFlow()
+
+    private val _updateDialogState = MutableStateFlow(UpdateDialogState())
+    val updateDialogState: StateFlow<UpdateDialogState> = _updateDialogState.asStateFlow()
+
     val samplePrompts: List<SamplePrompt> = repository.samplePrompts
 
+    val appSettings: StateFlow<AppSettings> = settingsRepository.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
     val allLibraryPassages: StateFlow<List<LibraryPassage>> = repository.allPassagesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allBooks: StateFlow<List<LibraryBookItem>> = repository.allBooksFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val researchHistory: StateFlow<List<ResearchHistoryEntity>> = repository.historyFlow
@@ -118,12 +169,28 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.ensureCorpusSynced()
             refreshStatuses()
+            launch {
+                runCatching {
+                    _connectorStatuses.value = repository.checkLiveApiConnections()
+                }
+            }
         }
     }
 
     private suspend fun refreshStatuses() {
         _connectorStatuses.value = repository.checkAllConnections()
         _availableAuthors.value = repository.getAvailableAuthors()
+    }
+
+    fun refreshLiveConnections() {
+        viewModelScope.launch {
+            _isRefreshingApis.value = true
+            runCatching {
+                _connectorStatuses.value = repository.checkLiveApiConnections()
+                _availableAuthors.value = repository.getAvailableAuthors()
+            }
+            _isRefreshingApis.value = false
+        }
     }
 
     fun selectTab(tab: WorkspaceTab) {
@@ -175,7 +242,7 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             _uiState.value = ResearchUiState.Fetching(
                 query = trimmed,
-                statusMessage = "الجامع (Al-Jami') اور متصل MCP لائبریریوں سے ٹولز کے ذریعے حوالہ جات تلاش کیے جا رہے ہیں…"
+                statusMessage = "مستند اسلامی کتب خانوں میں تحقیق جاری ہے…"
             )
             try {
                 val result = repository.executeResearchQuery(trimmed, _filters.value)
@@ -183,7 +250,7 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
             } catch (e: TimeoutCancellationException) {
                 Log.e("ResearchViewModel", "Firebase AI research query timed out", e)
                 _uiState.value = ResearchUiState.Error(
-                    "لائیو Gemini AI سے جواب موصول ہونے میں وقت زیادہ لگ گیا، براہِ کرم دوبارہ کوشش کریں۔"
+                    "لائیو AI سے جواب موصول ہونے میں وقت زیادہ لگ گیا، براہِ کرم دوبارہ کوشش کریں۔"
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -196,6 +263,361 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun searchOnlineCatalog(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            _catalogSearchHits.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            _isSearchingCatalog.value = true
+            runCatching {
+                repository.searchOnlineLibraryCatalog(trimmed)
+            }.onSuccess { hits ->
+                _catalogSearchHits.value = hits
+            }.onFailure { err ->
+                Log.w("ResearchViewModel", "Online catalog search warning", err)
+            }
+            _isSearchingCatalog.value = false
+        }
+    }
+
+    fun clearCatalogSearch() {
+        _catalogSearchHits.value = emptyList()
+    }
+
+    // Book Reader & Document Import
+    fun importBookDocument(uri: Uri) {
+        viewModelScope.launch {
+            _isImportingBook.value = true
+            _libraryImportStatus.value = "دستاویز پسِ منظر میں پڑھی اور تلاش کے قابل (انڈیکس) بنائی جا رہی ہے…"
+            val res = repository.importBookDocument(uri)
+            res.fold(
+                onSuccess = { book ->
+                    _libraryImportStatus.value = "«${book.title}» (${book.totalPages} صفحات) کامیابی سے شامل اور سرچ کے قابل ہو گئی!"
+                    refreshStatuses()
+                },
+                onFailure = { err ->
+                    _libraryImportStatus.value = "دستاویز شامل کرنے میں خرابی: ${err.localizedMessage ?: "نامعلوم خرابی"}"
+                }
+            )
+            _isImportingBook.value = false
+        }
+    }
+
+    fun deleteBook(book: LibraryBookItem) {
+        viewModelScope.launch {
+            repository.deleteImportedBook(book)
+            if (_bookReaderState.value.book?.id == book.id) {
+                closeBookReader()
+            }
+            refreshStatuses()
+        }
+    }
+
+    fun openBookReader(book: LibraryBookItem, initialPage: Int = 1) {
+        val safePage = initialPage.coerceIn(1, book.totalPages.coerceAtLeast(1))
+        _bookReaderState.value = BookReaderUiState(
+            isOpen = true,
+            book = book,
+            currentPage = safePage,
+            isLoadingPage = true,
+            isResolvingFullBook = book.format == BookFormat.CORPUS && book.totalPages <= 3
+        )
+        viewModelScope.launch {
+            val activeBook = if (book.format == BookFormat.CORPUS) {
+                repository.resolveBookForReader(book)
+            } else {
+                book
+            }
+            val clampedPage = safePage.coerceIn(1, activeBook.totalPages.coerceAtLeast(1))
+            _bookReaderState.value = _bookReaderState.value.copy(
+                book = activeBook,
+                currentPage = clampedPage,
+                isResolvingFullBook = false
+            )
+            loadBookPageInternal(activeBook, clampedPage)
+        }
+    }
+
+    fun retryFullBookResolution() {
+        val current = _bookReaderState.value
+        val book = current.book ?: return
+        _bookReaderState.value = current.copy(
+            isLoadingPage = true,
+            isResolvingFullBook = true,
+            errorMessage = null
+        )
+        viewModelScope.launch {
+            val resolved = repository.resolveBookForReader(book, forceRefresh = true)
+            val clamped = current.currentPage.coerceIn(1, resolved.totalPages.coerceAtLeast(1))
+            _bookReaderState.value = _bookReaderState.value.copy(
+                book = resolved,
+                currentPage = clamped,
+                isResolvingFullBook = false
+            )
+            loadBookPageInternal(resolved, clamped)
+        }
+    }
+
+    fun openCatalogHitInReader(hit: CatalogSearchHit) {
+        _bookReaderState.value = BookReaderUiState(
+            isOpen = true,
+            book = LibraryBookItem(
+                id = "loading_${hit.id}",
+                title = hit.title,
+                author = hit.source.urduName,
+                source = hit.source,
+                category = BookCategory.HADITH,
+                schoolOfThought = hit.source.urduName,
+                totalPages = 1,
+                format = BookFormat.CORPUS,
+                sourceUrl = hit.webUrl
+            ),
+            currentPage = 1,
+            isLoadingPage = true,
+            isResolvingFullBook = true
+        )
+        viewModelScope.launch {
+            val (book, page) = repository.prepareCatalogHitForReader(hit)
+            _bookReaderState.value = _bookReaderState.value.copy(
+                book = book,
+                currentPage = page,
+                isResolvingFullBook = false
+            )
+            loadBookPageInternal(book, page)
+        }
+    }
+
+    fun openCitationInReader(passage: LibraryPassage) {
+        viewModelScope.launch {
+            _selectedCitation.value = null
+            _selectedLibraryPassage.value = null
+            val match = repository.findBookAndPageForPassage(passage)
+            if (match != null) {
+                openBookReader(match.first, match.second)
+            } else {
+                _libraryImportStatus.value = "اس حوالہ کی کتاب ریڈر میں دستیاب نہیں ہے"
+                _activeTab.value = WorkspaceTab.LIBRARIES
+            }
+        }
+    }
+
+    fun nextBookPage() {
+        val current = _bookReaderState.value
+        val book = current.book ?: return
+        if (current.currentPage < book.totalPages) {
+            val target = current.currentPage + 1
+            _bookReaderState.value = current.copy(currentPage = target, isLoadingPage = true, errorMessage = null)
+            loadBookPage(book, target)
+        }
+    }
+
+    fun previousBookPage() {
+        val current = _bookReaderState.value
+        val book = current.book ?: return
+        if (current.currentPage > 1) {
+            val target = current.currentPage - 1
+            _bookReaderState.value = current.copy(currentPage = target, isLoadingPage = true, errorMessage = null)
+            loadBookPage(book, target)
+        }
+    }
+
+    fun jumpToBookPage(pageNumber: Int) {
+        val current = _bookReaderState.value
+        val book = current.book ?: return
+        val target = pageNumber.coerceIn(1, book.totalPages.coerceAtLeast(1))
+        _bookReaderState.value = current.copy(currentPage = target, isLoadingPage = true, errorMessage = null)
+        loadBookPage(book, target)
+    }
+
+    fun closeBookReader() {
+        _bookReaderState.value = BookReaderUiState()
+    }
+
+    private fun loadBookPage(book: LibraryBookItem, pageNumber: Int) {
+        viewModelScope.launch {
+            loadBookPageInternal(book, pageNumber)
+        }
+    }
+
+    private suspend fun loadBookPageInternal(book: LibraryBookItem, pageNumber: Int) {
+        if (book.format == BookFormat.PDF && !book.localFilePath.isNullOrBlank()) {
+            val res = repository.renderPdfPageBitmap(book.localFilePath, pageNumber, targetWidthPx = 1080)
+            res.fold(
+                onSuccess = { bmp ->
+                    _bookReaderState.value = _bookReaderState.value.copy(
+                        isLoadingPage = false,
+                        pdfBitmap = bmp,
+                        pageContent = null,
+                        errorMessage = null
+                    )
+                },
+                onFailure = { err ->
+                    _bookReaderState.value = _bookReaderState.value.copy(
+                        isLoadingPage = false,
+                        errorMessage = err.localizedMessage ?: "PDF صفحہ لوڈ نہیں ہو سکا"
+                    )
+                }
+            )
+        } else {
+            val content = repository.getBookPage(book.id, pageNumber)
+            val refreshedBook = if (content != null) {
+                book.copy(
+                    totalPages = maxOf(book.totalPages, content.totalPages),
+                    sourceUrl = book.sourceUrl ?: content.sourceUrl
+                )
+            } else {
+                book
+            }
+            _bookReaderState.value = _bookReaderState.value.copy(
+                book = refreshedBook,
+                isLoadingPage = false,
+                pageContent = content,
+                pdfBitmap = null,
+                errorMessage = if (content == null) "صفحہ کا متن لوڈ نہیں ہو سکا — آپ براہِ راست لائبریری میں کتاب کھول سکتے ہیں" else null
+            )
+        }
+    }
+
+    // Settings Actions
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { settingsRepository.setThemeMode(mode) }
+    }
+
+    fun setFontSizeSp(sizeSp: Float) {
+        viewModelScope.launch { settingsRepository.setFontSizeSp(sizeSp) }
+    }
+
+    fun setFontStyle(style: FontStyleOption) {
+        viewModelScope.launch { settingsRepository.setFontStyle(style) }
+    }
+
+    fun saveGithubRepoSlug(slug: String) {
+        viewModelScope.launch {
+            settingsRepository.setGithubRepoSlug(slug)
+            _cacheStatusMessage.value = "GitHub ریپوزٹری محفوظ ہو گئی!"
+        }
+    }
+
+    fun clearCacheAndDownloads() {
+        viewModelScope.launch {
+            val freed = repository.clearCacheAndDownloads()
+            val kb = freed / 1024f
+            _cacheStatusMessage.value = "کیش اور عارضی ڈاؤن لوڈز صاف ہو گئے (${String.format("%.1f KB", kb)} جگہ خالی ہوئی)"
+        }
+    }
+
+    // In-App GitHub Update Actions
+    fun checkForUpdates(repoOverride: String? = null) {
+        viewModelScope.launch {
+            val targetRepo = (repoOverride ?: appSettings.value.githubRepoSlug).trim()
+            if (repoOverride != null && repoOverride.contains('/')) {
+                settingsRepository.setGithubRepoSlug(targetRepo)
+            }
+            _updateDialogState.value = UpdateDialogState(
+                isVisible = true,
+                isChecking = true
+            )
+            when (val res = updateManager.checkForUpdate(targetRepo, appSettings.value.lastInstalledReleasePublishedAt)) {
+                is UpdateCheckResult.RepoNotConfigured -> {
+                    _updateDialogState.value = UpdateDialogState(
+                        isVisible = true,
+                        isChecking = false,
+                        repoNotConfigured = true
+                    )
+                }
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _updateDialogState.value = UpdateDialogState(
+                        isVisible = true,
+                        isChecking = false,
+                        availableRelease = res.release
+                    )
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateDialogState.value = UpdateDialogState(
+                        isVisible = true,
+                        isChecking = false,
+                        upToDateRelease = res.latest
+                    )
+                }
+                is UpdateCheckResult.Error -> {
+                    _updateDialogState.value = UpdateDialogState(
+                        isVisible = true,
+                        isChecking = false,
+                        errorMessage = res.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveRepoAndCheckUpdate(repoSlug: String) {
+        checkForUpdates(repoOverride = repoSlug)
+    }
+
+    fun downloadAndInstallUpdate(release: GithubReleaseInfo) {
+        val url = release.apkDownloadUrl ?: return
+        viewModelScope.launch {
+            _updateDialogState.value = _updateDialogState.value.copy(
+                isDownloading = true,
+                downloadProgress = 0f,
+                errorMessage = null,
+                statusMessage = null
+            )
+            val downloadRes = updateManager.downloadApk(url, release.apkFileName) { progress ->
+                _updateDialogState.value = _updateDialogState.value.copy(downloadProgress = progress)
+            }
+            downloadRes.fold(
+                onSuccess = { apkFile ->
+                    if (release.publishedAt.isNotBlank()) {
+                        settingsRepository.setLastInstalledReleasePublishedAt(release.publishedAt)
+                    }
+                    _updateDialogState.value = _updateDialogState.value.copy(
+                        isDownloading = false,
+                        downloadProgress = 1f,
+                        downloadedApkFile = apkFile,
+                        statusMessage = "APK ڈاؤن لوڈ مکمل ہو گئی!"
+                    )
+                    installDownloadedApk(apkFile)
+                },
+                onFailure = { err ->
+                    _updateDialogState.value = _updateDialogState.value.copy(
+                        isDownloading = false,
+                        errorMessage = err.localizedMessage ?: "APK ڈاؤن لوڈ ناکام رہی"
+                    )
+                }
+            )
+        }
+    }
+
+    fun installDownloadedApk(file: File) {
+        when (val result = updateManager.installApk(file)) {
+            InstallLaunchResult.InstallerOpened -> {
+                _updateDialogState.value = _updateDialogState.value.copy(
+                    statusMessage = "APK انسٹالر کھول دیا گیا ہے۔"
+                )
+            }
+            InstallLaunchResult.PermissionSettingsOpened -> {
+                _updateDialogState.value = _updateDialogState.value.copy(
+                    statusMessage = "براہِ کرم سیٹنگز میں اس ایپ سے APK انسٹال کرنے کی اجازت دیں، پھر 'APK انسٹال کریں' دبائیں۔"
+                )
+            }
+            is InstallLaunchResult.Failed -> {
+                _updateDialogState.value = _updateDialogState.value.copy(
+                    errorMessage = result.message
+                )
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (!_updateDialogState.value.isDownloading) {
+            _updateDialogState.value = UpdateDialogState()
+        }
+    }
+
+    // MCP Server Management
     fun toggleMcpServer(server: McpServerConfig, enabled: Boolean) {
         viewModelScope.launch {
             repository.saveMcpServer(server.copy(isEnabled = enabled))

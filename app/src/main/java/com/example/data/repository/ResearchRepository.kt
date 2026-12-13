@@ -1,9 +1,14 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import com.example.data.ai.AiRepository
 import com.example.data.ai.FirebaseAiSynthesisRepository
+import com.example.data.connectors.AlJamiConnector
+import com.example.data.connectors.BookLinkSanitizer
+import com.example.data.connectors.ShamelaConnector
+import com.example.data.connectors.TurathConnector
 import com.example.data.local.McpServerEntity
 import com.example.data.local.PassageEntity
 import com.example.data.local.ResearchHistoryEntity
@@ -14,38 +19,66 @@ import com.example.data.mcp.McpConnectionState
 import com.example.data.mcp.McpServerConfig
 import com.example.data.mcp.McpToolExecutor
 import com.example.data.model.BookCategory
+import com.example.data.model.BookPageContent
+import com.example.data.model.CatalogSearchHit
 import com.example.data.model.ConnectorStatus
 import com.example.data.model.CorpusRecordDto
+import com.example.data.model.LibraryBookItem
 import com.example.data.model.LibraryPassage
 import com.example.data.model.LibrarySource
 import com.example.data.model.ResearchResult
 import com.example.data.model.SamplePrompt
 import com.example.data.model.SearchFilters
+import com.example.data.reader.BookLibraryRepository
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URLEncoder
 import java.util.UUID
 
 class ResearchRepository(
     private val context: Context,
     private val database: ScholarlyDatabase = ScholarlyDatabase.getInstance(context),
-    val aiRepository: AiRepository = FirebaseAiSynthesisRepository()
+    val aiRepository: AiRepository = FirebaseAiSynthesisRepository(context)
 ) {
     private val dao = database.scholarlyDao()
     private val mcpClient = McpClient()
     private val mcpToolExecutor = McpToolExecutor(dao, mcpClient)
     private val alJamiImporter = AlJamiCorpusImporter(context, dao)
+    private val bookLibraryRepository = BookLibraryRepository(context, dao)
+    private val alJamiConnector = AlJamiConnector(dao)
+    private val shamelaConnector = ShamelaConnector(dao)
+    private val turathConnector = TurathConnector(dao)
+    private val moshi: Moshi by lazy {
+        Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    }
+    private val corpusSyncMutex = Mutex()
+    @Volatile
+    private var isCorpusSynced: Boolean = false
 
     companion object {
         const val STRICT_REFUSAL_URDU =
-            "متصل لائبریریوں (مکتبہ شاملہ / الجامع الکبیر) میں اس موضوع پر براہِ راست حوالہ نہیں ملا"
+            "متصل لائبریریوں (الجامع الکبیر / مکتبہ شاملہ / التراث) میں اس موضوع پر براہِ راست حوالہ نہیں ملا"
     }
 
     val samplePrompts: List<SamplePrompt> = listOf(
+        SamplePrompt(
+            id = "sample_aqidah_kalam",
+            titleUrdu = "عقائدِ اہلِ سنت اور علمِ کلام",
+            queryText = "اہلِ سنت والجماعت کے نزدیک توحید، صفاتِ الٰہیہ اور عقیدہ طحاویہ و نسفیہ کے بنیادی اصول کیا ہیں؟",
+            category = BookCategory.AQIDAH,
+            sourceHint = "عقیدہ طحاویہ • شرح العقائد النسفیہ • الاقتصاد فی الاعتقاد"
+        ),
         SamplePrompt(
             id = "sample_niyyah",
             titleUrdu = "اعمال میں نیت اور اخلاص",
@@ -79,48 +112,90 @@ class ResearchRepository(
     val allPassagesFlow: Flow<List<LibraryPassage>> =
         dao.observeAllPassages().map { list -> list.map { it.toDomain() } }
 
+    val allBooksFlow: Flow<List<LibraryBookItem>> = bookLibraryRepository.allBooksFlow
+
     val historyFlow: Flow<List<ResearchHistoryEntity>> = dao.observeHistory()
 
     val mcpServersFlow: Flow<List<McpServerConfig>> =
         dao.observeMcpServers().map { list -> list.map { it.toDomain() } }
 
     suspend fun ensureCorpusSynced() = withContext(Dispatchers.IO) {
-        mcpToolExecutor.ensureDefaultServersSeeded()
-        if (dao.countPassages() > 0) return@withContext
-        val jsonText = context.assets.open("scholarly_corpus.json").bufferedReader().use { it.readText() }
-        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
-        val type = Types.newParameterizedType(List::class.java, CorpusRecordDto::class.java)
-        val adapter = moshi.adapter<List<CorpusRecordDto>>(type)
-        val records = adapter.fromJson(jsonText).orEmpty()
+        if (isCorpusSynced) return@withContext
+        corpusSyncMutex.withLock {
+            if (isCorpusSynced) return@withLock
+            mcpToolExecutor.ensureDefaultServersSeeded()
+            val jsonText = context.assets.open("scholarly_corpus.json").bufferedReader().use { it.readText() }
+            val type = Types.newParameterizedType(List::class.java, CorpusRecordDto::class.java)
+            val adapter = moshi.adapter<List<CorpusRecordDto>>(type)
+            val records = adapter.fromJson(jsonText).orEmpty()
 
-        val entities = records.map { dto ->
-            PassageEntity(
-                id = dto.id,
-                sourceId = dto.sourceId,
-                categoryId = dto.categoryId,
-                schoolOfThought = dto.schoolOfThought,
-                bookTitle = dto.bookTitle,
-                author = dto.author,
-                volumeAndPage = dto.volumeAndPage,
-                arabicSnippet = dto.arabicSnippet,
-                urduTranslation = dto.urduTranslation,
-                keywordsJoined = dto.keywords.joinToString("|")
-            )
+            val existingPassages = dao.getAllPassages().associateBy { it.id }
+            val toUpsert = mutableListOf<PassageEntity>()
+            for (dto in records) {
+                val existing = existingPassages[dto.id]
+                val cleanUrl = BookLinkSanitizer.buildDirectBookQueryUrl(
+                    source = LibrarySource.fromId(dto.sourceId),
+                    bookTitle = dto.bookTitle,
+                    fallbackUrl = dto.sourceUrl
+                )
+                if (existing == null || BookLinkSanitizer.isBareLibraryRootUrl(existing.sourceUrl)) {
+                    toUpsert.add(
+                        PassageEntity(
+                            id = dto.id,
+                            sourceId = dto.sourceId,
+                            categoryId = dto.categoryId,
+                            schoolOfThought = dto.schoolOfThought,
+                            bookTitle = dto.bookTitle,
+                            author = dto.author,
+                            volumeAndPage = dto.volumeAndPage,
+                            arabicSnippet = dto.arabicSnippet,
+                            urduTranslation = dto.urduTranslation,
+                            keywordsJoined = dto.keywords.joinToString("|"),
+                            sourceUrl = cleanUrl
+                        )
+                    )
+                }
+            }
+            if (toUpsert.isNotEmpty()) {
+                dao.insertPassages(toUpsert)
+            }
+            bookLibraryRepository.syncCorpusBooksIfNeeded()
+            isCorpusSynced = true
         }
-        dao.insertPassages(entities)
     }
 
     suspend fun checkAllConnections(): List<ConnectorStatus> = withContext(Dispatchers.IO) {
         ensureCorpusSynced()
         val servers = dao.getMcpServers().map { it.toDomain() }
+        val importedCount = dao.getImportedBooks().size
         servers.map { srv ->
-            val count = dao.countBySource(srv.source.id)
+            val count = if (srv.source == LibrarySource.USER_BOOKS) {
+                importedCount
+            } else {
+                dao.countBySource(srv.source.id)
+            }
             ConnectorStatus(
                 source = srv.source,
                 isConnected = srv.isEnabled && srv.connectionState != McpConnectionState.DISCONNECTED,
                 indexedCount = count,
                 modeLabel = srv.connectionState.urduLabel
             )
+        }
+    }
+
+    suspend fun checkLiveApiConnections(): List<ConnectorStatus> = withContext(Dispatchers.IO) {
+        ensureCorpusSynced()
+        coroutineScope {
+            val liveJobs = listOf(
+                async { alJamiConnector.checkHealth() },
+                async { shamelaConnector.checkHealth() },
+                async { turathConnector.checkHealth() }
+            )
+            val liveMap = liveJobs.awaitAll().associateBy { it.source }
+            val base = checkAllConnections()
+            base.map { status ->
+                liveMap[status.source] ?: status
+            }
         }
     }
 
@@ -151,7 +226,9 @@ class ResearchRepository(
 
     suspend fun importAlJamiFromUri(uri: Uri): Result<Int> {
         ensureCorpusSynced()
-        return alJamiImporter.importFromUri(uri)
+        return alJamiImporter.importFromUri(uri).also {
+            bookLibraryRepository.syncCorpusBooksIfNeeded()
+        }
     }
 
     suspend fun importAlJamiRawText(
@@ -161,8 +238,159 @@ class ResearchRepository(
         category: BookCategory
     ): Result<Int> {
         ensureCorpusSynced()
-        return alJamiImporter.importRawContent(rawContent, bookTitle, author, category)
+        return alJamiImporter.importRawContent(rawContent, bookTitle, author, category).also {
+            bookLibraryRepository.syncCorpusBooksIfNeeded()
+        }
     }
+
+    suspend fun importBookDocument(uri: Uri): Result<LibraryBookItem> {
+        ensureCorpusSynced()
+        return bookLibraryRepository.importDocument(uri)
+    }
+
+    suspend fun deleteImportedBook(book: LibraryBookItem) {
+        bookLibraryRepository.deleteImportedBook(book)
+    }
+
+    suspend fun resolveBookForReader(
+        book: LibraryBookItem,
+        forceRefresh: Boolean = false
+    ): LibraryBookItem = bookLibraryRepository.resolveFullCorpusBookIfNeeded(book, forceRefresh)
+
+    suspend fun prepareCatalogHitForReader(hit: CatalogSearchHit): Pair<LibraryBookItem, Int> =
+        bookLibraryRepository.prepareCatalogHitForReader(hit)
+
+    suspend fun getBookPage(bookId: String, pageNumber: Int): BookPageContent? =
+        bookLibraryRepository.getBookPage(bookId, pageNumber)
+
+    suspend fun renderPdfPageBitmap(
+        localFilePath: String,
+        pageNumber: Int,
+        targetWidthPx: Int
+    ): Result<Bitmap> = bookLibraryRepository.renderPdfPageBitmap(localFilePath, pageNumber, targetWidthPx)
+
+    suspend fun findBookAndPageForPassage(passage: LibraryPassage): Pair<LibraryBookItem, Int>? =
+        withContext(Dispatchers.IO) {
+            ensureCorpusSynced()
+            if (passage.id.startsWith("userpage_") && passage.id.contains("_p_")) {
+                val bookId = passage.id.substringAfter("userpage_").substringBeforeLast("_p_")
+                val pageNum = passage.id.substringAfterLast("_p_").toIntOrNull() ?: 1
+                val userBook = dao.getBookById(bookId)?.toDomain()
+                if (userBook != null) {
+                    return@withContext userBook to pageNum.coerceIn(1, userBook.totalPages.coerceAtLeast(1))
+                }
+            }
+            val book = bookLibraryRepository.findBookByTitle(passage.bookTitle) ?: return@withContext null
+            val matchingPassages = dao.getAllPassages().filter { it.bookTitle == passage.bookTitle }
+            val idx = matchingPassages.indexOfFirst { it.id == passage.id }
+            val targetPage = if (idx >= 0) (idx + 1).coerceIn(1, book.totalPages.coerceAtLeast(1)) else 1
+            book to targetPage
+        }
+
+    suspend fun searchOnlineLibraryCatalog(query: String): List<CatalogSearchHit> =
+        withContext(Dispatchers.IO) {
+            ensureCorpusSynced()
+            val trimmed = query.trim()
+            if (trimmed.isBlank()) return@withContext emptyList()
+            val encoded = URLEncoder.encode(trimmed, "UTF-8")
+
+            coroutineScope {
+                val alJamiDeferred = async { alJamiConnector.searchLiveVerifiedLinks(trimmed) }
+                val shamelaDeferred = async { shamelaConnector.searchLiveVerifiedLinks(trimmed) }
+                val turathDeferred = async { turathConnector.searchLiveCatalogHits(trimmed) }
+
+                val hits = mutableListOf<CatalogSearchHit>()
+
+                // Local verified Al-Jami', Shamela, Turath & Aqidah books matching query
+                val qLower = trimmed.lowercase()
+                dao.getAllPassages()
+                    .asSequence()
+                    .filter { p ->
+                        !p.sourceUrl.isNullOrBlank() && (
+                            p.bookTitle.lowercase().contains(qLower) ||
+                                p.author.lowercase().contains(qLower) ||
+                                p.keywordsJoined.lowercase().contains(qLower) ||
+                                p.arabicSnippet.lowercase().contains(qLower)
+                            )
+                    }
+                    .distinctBy { it.bookTitle }
+                    .take(5)
+                    .forEach { entity ->
+                        val src = LibrarySource.fromId(entity.sourceId)
+                        val bookItem = bookLibraryRepository.findBookByTitle(entity.bookTitle)
+                        hits.add(
+                            CatalogSearchHit(
+                                id = "local_url_${entity.id}",
+                                title = entity.bookTitle,
+                                subtitle = "${entity.author} • ${src.urduName}",
+                                source = src,
+                                webUrl = BookLinkSanitizer.buildDirectBookQueryUrl(src, entity.bookTitle, entity.sourceUrl),
+                                localBook = bookItem
+                            )
+                        )
+                    }
+
+                // Live Al-Jami' search hits
+                alJamiDeferred.await().forEachIndexed { idx, (articleTitle, url) ->
+                    hits.add(
+                        CatalogSearchHit(
+                            id = "aljami_live_$idx",
+                            title = articleTitle,
+                            subtitle = "الجامع الکبیر (aljam3.com) — براہِ راست صفحہ",
+                            source = LibrarySource.AL_JAMI,
+                            webUrl = url
+                        )
+                    )
+                }
+
+                // Live Shamela search hits
+                shamelaDeferred.await().forEachIndexed { idx, (bookTitle, url) ->
+                    hits.add(
+                        CatalogSearchHit(
+                            id = "shamela_live_$idx",
+                            title = bookTitle,
+                            subtitle = "مکتبہ شاملہ (shamela.ws) — براہِ راست کتاب",
+                            source = LibrarySource.SHAMELA,
+                            webUrl = url
+                        )
+                    )
+                }
+
+                // Live Turath API search hits
+                hits.addAll(turathDeferred.await())
+
+                // Guaranteed direct library search portal links for Al-Jami', Shamela & Turath
+                hits.add(
+                    CatalogSearchHit(
+                        id = "portal_aljami",
+                        title = "«$trimmed» کو الجامع الکبیر (aljam3.com) پر تلاش کریں",
+                        subtitle = "الجامع الکبیر براہِ راست لائبریری پورٹل",
+                        source = LibrarySource.AL_JAMI,
+                        webUrl = "https://aljam3.com/?s=$encoded"
+                    )
+                )
+                hits.add(
+                    CatalogSearchHit(
+                        id = "portal_shamela",
+                        title = "«$trimmed» کو مکتبہ شاملہ (shamela.ws) میں کھولیں",
+                        subtitle = "المکتبہ الشاملہ سرچ رزلٹس",
+                        source = LibrarySource.SHAMELA,
+                        webUrl = "https://shamela.ws/search?term=$encoded"
+                    )
+                )
+                hits.add(
+                    CatalogSearchHit(
+                        id = "portal_turath",
+                        title = "«$trimmed» کو التراث (turath.io) میں کھولیں",
+                        subtitle = "مکتبہ التراث براہِ راست تلاش",
+                        source = LibrarySource.TURATH,
+                        webUrl = "https://app.turath.io/?q=$encoded"
+                    )
+                )
+
+                hits.distinctBy { it.webUrl }
+            }
+        }
 
     suspend fun executeResearchQuery(
         query: String,
@@ -177,7 +405,13 @@ class ResearchRepository(
         )
 
         val checkedSources = if (filters.selectedSources.isEmpty()) {
-            listOf(LibrarySource.AL_JAMI, LibrarySource.SHAMELA, LibrarySource.ARCHIVES)
+            listOf(
+                LibrarySource.AL_JAMI,
+                LibrarySource.SHAMELA,
+                LibrarySource.TURATH,
+                LibrarySource.AQIDAH_KALAM,
+                LibrarySource.ARCHIVES
+            )
         } else {
             filters.selectedSources.toList()
         }
@@ -204,7 +438,37 @@ class ResearchRepository(
             return notFound
         }
 
-        val allPassages = synthesis.claims.map { it.passage }
+        // Safely enrich Shamela/Turath/Al-Jami URLs from live verified results or deterministic book links; never use bare root URLs
+        val verifiedLinkCache = mutableMapOf<String, String?>()
+        val enrichedClaims = synthesis.claims.map { claim ->
+            val p = claim.passage
+            val rawUrl = p.sourceUrl
+            val finalUrl = if (!rawUrl.isNullOrBlank() && !BookLinkSanitizer.isBareLibraryRootUrl(rawUrl)) {
+                rawUrl
+            } else {
+                val resolved = verifiedLinkCache.getOrPut("${p.source.id}:${p.bookTitle}") {
+                    when (p.source) {
+                        LibrarySource.SHAMELA -> {
+                            val links = shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
+                            links.firstOrNull { (title, _) ->
+                                title.contains(p.bookTitle.take(8)) || p.bookTitle.contains(title.take(8))
+                            }?.second
+                        }
+                        LibrarySource.TURATH -> turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
+                        LibrarySource.AL_JAMI -> alJamiConnector.searchLiveVerifiedLinks(p.bookTitle).firstOrNull()?.second
+                        else -> null
+                    }
+                }
+                resolved ?: BookLinkSanitizer.buildDirectBookQueryUrl(p.source, p.bookTitle, rawUrl)
+            }
+            if (finalUrl != p.sourceUrl) {
+                claim.copy(passage = p.copy(sourceUrl = finalUrl))
+            } else {
+                claim
+            }
+        }
+
+        val allPassages = enrichedClaims.map { it.passage }
         val groupedByBook = allPassages.groupBy { it.bookTitle }
         val groupedBySchool = allPassages.groupBy { it.schoolOfThought }
 
@@ -212,7 +476,8 @@ class ResearchRepository(
             query = query,
             isFound = true,
             refusalMessage = null,
-            claims = synthesis.claims,
+            unifiedAnswerUrdu = synthesis.unifiedAnswerUrdu,
+            claims = enrichedClaims,
             groupedByBook = groupedByBook,
             groupedBySchool = groupedBySchool,
             checkedSources = checkedSources,
@@ -225,12 +490,30 @@ class ResearchRepository(
                 id = UUID.randomUUID().toString(),
                 queryText = query,
                 isFound = true,
-                citationCount = synthesis.claims.size,
-                topBookTitle = synthesis.claims.first().passage.bookTitle,
+                citationCount = enrichedClaims.size,
+                topBookTitle = enrichedClaims.first().passage.bookTitle,
                 timestampMillis = result.timestampMillis
             )
         )
         return result
+    }
+
+    suspend fun clearCacheAndDownloads(): Long = withContext(Dispatchers.IO) {
+        var bytesFreed = 0L
+        val dirs = listOfNotNull(
+            context.cacheDir,
+            File(context.filesDir, "audio_exports").takeIf { it.exists() },
+            File(context.filesDir, "video_exports").takeIf { it.exists() }
+        )
+        dirs.forEach { dir ->
+            dir.walkBottomUp().forEach { file ->
+                if (file.isFile && file != dir) {
+                    bytesFreed += file.length()
+                    file.delete()
+                }
+            }
+        }
+        bytesFreed
     }
 
     suspend fun deleteHistoryItem(id: String) {

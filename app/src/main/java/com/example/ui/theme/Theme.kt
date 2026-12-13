@@ -8,9 +8,13 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.example.data.settings.FontStyleOption
+import com.example.data.settings.ThemeMode
 
 private val LightColorScheme = lightColorScheme(
     primary = EmeraldPrimary,
@@ -56,17 +60,34 @@ val AppShapes = Shapes(
     large = RoundedCornerShape(22.dp)
 )
 
+val LocalArabicFontSizeSp = compositionLocalOf { 19f }
+
 @Composable
 fun AlBahethTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    fontSizeSp: Float = 16f,
+    fontStyle: FontStyleOption = FontStyleOption.NASKH,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+    val systemDark = isSystemInDarkTheme()
+    val useDark = when (themeMode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    val colorScheme = if (useDark) DarkColorScheme else LightColorScheme
+    val typography = remember(fontStyle, fontSizeSp) {
+        buildAppTypography(fontStyle = fontStyle, baseBodyFontSizeSp = fontSizeSp)
+    }
+    val arabicFontSize = (fontSizeSp + 3f).coerceIn(15f, 32f)
 
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+    CompositionLocalProvider(
+        LocalLayoutDirection provides LayoutDirection.Rtl,
+        LocalArabicFontSizeSp provides arabicFontSize
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = AppTypography,
+            typography = typography,
             shapes = AppShapes,
             content = content
         )

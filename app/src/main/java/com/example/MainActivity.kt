@@ -27,8 +27,10 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -45,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -53,6 +56,7 @@ import com.example.ui.ResearchUiState
 import com.example.ui.ResearchViewModel
 import com.example.ui.WorkspaceTab
 import com.example.ui.components.AudioStudioSheet
+import com.example.ui.components.BookReaderScreen
 import com.example.ui.components.CitationDetailDialog
 import com.example.ui.components.GroundedResearchResultView
 import com.example.ui.components.LibrariesCatalogView
@@ -62,6 +66,8 @@ import com.example.ui.components.ResearchHistoryView
 import com.example.ui.components.SamplePromptsSection
 import com.example.ui.components.ScholarlyBannerHeader
 import com.example.ui.components.SearchAndFiltersPanel
+import com.example.ui.components.SettingsScreen
+import com.example.ui.components.UpdateCheckerDialog
 import com.example.ui.components.VideoStudioDialog
 import com.example.ui.theme.AlBahethTheme
 
@@ -71,8 +77,14 @@ class MainActivity : ComponentActivity() {
         configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
-            AlBahethTheme {
-                AlBahethApp()
+            val viewModel: ResearchViewModel = viewModel()
+            val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
+            AlBahethTheme(
+                themeMode = appSettings.themeMode,
+                fontSizeSp = appSettings.fontSizeSp,
+                fontStyle = appSettings.fontStyle
+            ) {
+                AlBahethApp(viewModel = viewModel)
             }
         }
     }
@@ -94,10 +106,32 @@ fun AlBahethApp(
     val audioStudioState by viewModel.audioStudioState.collectAsStateWithLifecycle()
     val videoStudioState by viewModel.videoStudioState.collectAsStateWithLifecycle()
     val allLibraryPassages by viewModel.allLibraryPassages.collectAsStateWithLifecycle()
+    val allBooks by viewModel.allBooks.collectAsStateWithLifecycle()
     val researchHistory by viewModel.researchHistory.collectAsStateWithLifecycle()
     val mcpServers by viewModel.mcpServers.collectAsStateWithLifecycle()
     val testingMcpServerId by viewModel.testingMcpServerId.collectAsStateWithLifecycle()
     val mcpUploadStatus by viewModel.mcpUploadStatus.collectAsStateWithLifecycle()
+    val libraryImportStatus by viewModel.libraryImportStatus.collectAsStateWithLifecycle()
+    val isImportingBook by viewModel.isImportingBook.collectAsStateWithLifecycle()
+    val catalogSearchHits by viewModel.catalogSearchHits.collectAsStateWithLifecycle()
+    val isSearchingCatalog by viewModel.isSearchingCatalog.collectAsStateWithLifecycle()
+    val cacheStatusMessage by viewModel.cacheStatusMessage.collectAsStateWithLifecycle()
+    val isRefreshingApis by viewModel.isRefreshingApis.collectAsStateWithLifecycle()
+    val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val bookReaderState by viewModel.bookReaderState.collectAsStateWithLifecycle()
+    val updateDialogState by viewModel.updateDialogState.collectAsStateWithLifecycle()
+
+    if (bookReaderState.isOpen) {
+        BookReaderScreen(
+            state = bookReaderState,
+            onPreviousPage = viewModel::previousBookPage,
+            onNextPage = viewModel::nextBookPage,
+            onJumpToPage = viewModel::jumpToBookPage,
+            onRetryFullBook = viewModel::retryFullBookResolution,
+            onClose = viewModel::closeBookReader
+        )
+        return
+    }
 
     if (activeTab == WorkspaceTab.RESEARCH && uiState !is ResearchUiState.Idle) {
         BackHandler {
@@ -132,7 +166,13 @@ fun AlBahethApp(
                                         contentDescription = tab.titleUrdu
                                     )
                                 },
-                                label = { Text(tab.titleUrdu) }
+                                label = {
+                                    Text(
+                                        text = tab.titleUrdu,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             )
                         }
                     }
@@ -158,7 +198,13 @@ fun AlBahethApp(
                                         contentDescription = tab.titleUrdu
                                     )
                                 },
-                                label = { Text(tab.titleUrdu) }
+                                label = {
+                                    Text(
+                                        text = tab.titleUrdu,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             )
                         }
                     }
@@ -170,122 +216,162 @@ fun AlBahethApp(
                         .fillMaxHeight(),
                     contentAlignment = Alignment.TopCenter
                 ) {
-                    LazyColumn(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                            .widthIn(max = 720.dp)
                     ) {
                         when (activeTab) {
                             WorkspaceTab.RESEARCH -> {
-                                item {
-                                    ScholarlyBannerHeader(
-                                        connectorStatuses = connectorStatuses,
-                                        onOpenMcpManager = { viewModel.selectTab(WorkspaceTab.MCP) }
-                                    )
-                                }
-                                item {
-                                    SearchAndFiltersPanel(
-                                        query = queryInput,
-                                        filters = filters,
-                                        availableAuthors = availableAuthors,
-                                        onQueryChange = viewModel::updateQuery,
-                                        onSubmit = { viewModel.submitQuery() },
-                                        onToggleSource = viewModel::toggleSourceFilter,
-                                        onSelectCategory = viewModel::selectCategoryFilter,
-                                        onSelectAuthor = viewModel::selectAuthorFilter,
-                                        onClearFilters = viewModel::clearFilters
-                                    )
-                                }
-                                item {
-                                    when (val state = uiState) {
-                                        is ResearchUiState.Idle -> {
-                                            SamplePromptsSection(
-                                                prompts = viewModel.samplePrompts,
-                                                onSelectPrompt = viewModel::runSamplePrompt
-                                            )
-                                        }
-
-                                        is ResearchUiState.Fetching -> {
-                                            LiveSourceFetchBanner(statusMessage = state.statusMessage)
-                                        }
-
-                                        is ResearchUiState.ResultReady -> {
-                                            GroundedResearchResultView(
-                                                result = state.result,
-                                                onCitationClick = viewModel::openCitation,
-                                                onPassageClick = viewModel::openLibraryPassage,
-                                                onOpenAudioStudio = { viewModel.openAudioStudio(state.result) },
-                                                onOpenVideoStudio = { viewModel.openVideoStudio(state.result) },
-                                                onNewSearch = viewModel::resetToHome
-                                            )
-                                        }
-
-                                        is ResearchUiState.Error -> {
-                                            Card(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                colors = CardDefaults.cardColors(
-                                                    containerColor = MaterialTheme.colorScheme.errorContainer
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    item(key = "research_banner") {
+                                        ScholarlyBannerHeader(
+                                            connectorStatuses = connectorStatuses,
+                                            onOpenMcpManager = { viewModel.selectTab(WorkspaceTab.MCP) },
+                                            onCheckForUpdates = { viewModel.checkForUpdates() }
+                                        )
+                                    }
+                                    item(key = "research_search") {
+                                        SearchAndFiltersPanel(
+                                            query = queryInput,
+                                            filters = filters,
+                                            availableAuthors = availableAuthors,
+                                            onQueryChange = viewModel::updateQuery,
+                                            onSubmit = { viewModel.submitQuery() },
+                                            onToggleSource = viewModel::toggleSourceFilter,
+                                            onSelectCategory = viewModel::selectCategoryFilter,
+                                            onSelectAuthor = viewModel::selectAuthorFilter,
+                                            onClearFilters = viewModel::clearFilters
+                                        )
+                                    }
+                                    item(key = "research_body") {
+                                        when (val state = uiState) {
+                                            is ResearchUiState.Idle -> {
+                                                SamplePromptsSection(
+                                                    prompts = viewModel.samplePrompts,
+                                                    onSelectPrompt = viewModel::runSamplePrompt
                                                 )
-                                            ) {
-                                                Column(modifier = Modifier.padding(16.dp)) {
-                                                    Text(
-                                                        text = state.message,
-                                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                                        style = MaterialTheme.typography.bodyLarge
+                                            }
+
+                                            is ResearchUiState.Fetching -> {
+                                                LiveSourceFetchBanner(statusMessage = state.statusMessage)
+                                            }
+
+                                            is ResearchUiState.ResultReady -> {
+                                                GroundedResearchResultView(
+                                                    result = state.result,
+                                                    onCitationClick = viewModel::openCitation,
+                                                    onPassageClick = viewModel::openLibraryPassage,
+                                                    onOpenInReader = viewModel::openCitationInReader,
+                                                    onOpenAudioStudio = { viewModel.openAudioStudio(state.result) },
+                                                    onOpenVideoStudio = { viewModel.openVideoStudio(state.result) },
+                                                    onNewSearch = viewModel::resetToHome
+                                                )
+                                            }
+
+                                            is ResearchUiState.Error -> {
+                                                Card(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    colors = CardDefaults.cardColors(
+                                                        containerColor = MaterialTheme.colorScheme.errorContainer
                                                     )
-                                                    Spacer(modifier = Modifier.height(8.dp))
-                                                    OutlinedButton(onClick = viewModel::resetToHome) {
-                                                        Text("واپس جائیں")
+                                                ) {
+                                                    Column(modifier = Modifier.padding(16.dp)) {
+                                                        Text(
+                                                            text = state.message,
+                                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                                            style = MaterialTheme.typography.bodyLarge
+                                                        )
+                                                        Spacer(modifier = Modifier.height(8.dp))
+                                                        OutlinedButton(onClick = viewModel::resetToHome) {
+                                                            Text("واپس جائیں")
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
+                                    item(key = "research_bottom_spacer") {
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                    }
                                 }
                             }
 
                             WorkspaceTab.LIBRARIES -> {
-                                item {
-                                    LibrariesCatalogView(
-                                        connectorStatuses = connectorStatuses,
-                                        passages = allLibraryPassages,
-                                        onPassageClick = viewModel::openLibraryPassage
-                                    )
-                                }
+                                LibrariesCatalogView(
+                                    connectorStatuses = connectorStatuses,
+                                    books = allBooks,
+                                    passages = allLibraryPassages,
+                                    libraryImportStatus = libraryImportStatus,
+                                    isImportingBook = isImportingBook,
+                                    catalogSearchHits = catalogSearchHits,
+                                    isSearchingCatalog = isSearchingCatalog,
+                                    onSearchOnlineCatalog = viewModel::searchOnlineCatalog,
+                                    onClearCatalogSearch = viewModel::clearCatalogSearch,
+                                    onOpenCatalogHitInReader = viewModel::openCatalogHitInReader,
+                                    onOpenBook = { book -> viewModel.openBookReader(book) },
+                                    onDeleteBook = viewModel::deleteBook,
+                                    onImportBookUri = viewModel::importBookDocument,
+                                    onPassageClick = viewModel::openLibraryPassage
+                                )
                             }
 
                             WorkspaceTab.MCP -> {
-                                item {
-                                    val alJamiCount = allLibraryPassages.count { it.source == LibrarySource.AL_JAMI }
-                                    McpConnectionsManagerView(
-                                        servers = mcpServers,
-                                        testingServerId = testingMcpServerId,
-                                        alJamiIndexedCount = alJamiCount,
-                                        uploadStatusMessage = mcpUploadStatus,
-                                        onToggleServer = viewModel::toggleMcpServer,
-                                        onTestServer = viewModel::testMcpServer,
-                                        onSaveServer = viewModel::saveMcpServer,
-                                        onDeleteServer = viewModel::deleteCustomMcpServer,
-                                        onImportFileUri = viewModel::importAlJamiFile,
-                                        onImportRawText = viewModel::importAlJamiRawText
-                                    )
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    item(key = "mcp_manager") {
+                                        val alJamiCount = allLibraryPassages.count { it.source == LibrarySource.AL_JAMI }
+                                        McpConnectionsManagerView(
+                                            servers = mcpServers,
+                                            testingServerId = testingMcpServerId,
+                                            alJamiIndexedCount = alJamiCount,
+                                            uploadStatusMessage = mcpUploadStatus,
+                                            onToggleServer = viewModel::toggleMcpServer,
+                                            onTestServer = viewModel::testMcpServer,
+                                            onSaveServer = viewModel::saveMcpServer,
+                                            onDeleteServer = viewModel::deleteCustomMcpServer,
+                                            onImportFileUri = viewModel::importAlJamiFile,
+                                            onImportRawText = viewModel::importAlJamiRawText
+                                        )
+                                    }
+                                    item(key = "mcp_bottom_spacer") {
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                    }
                                 }
                             }
 
                             WorkspaceTab.HISTORY -> {
-                                item {
-                                    ResearchHistoryView(
-                                        historyItems = researchHistory,
-                                        onSelectHistory = viewModel::runHistoryQuery,
-                                        onDeleteHistory = viewModel::deleteHistory
-                                    )
-                                }
+                                ResearchHistoryView(
+                                    historyItems = researchHistory,
+                                    onSelectHistory = viewModel::runHistoryQuery,
+                                    onDeleteHistory = viewModel::deleteHistory
+                                )
+                            }
+
+                            WorkspaceTab.SETTINGS -> {
+                                SettingsScreen(
+                                    settings = appSettings,
+                                    isFirebaseReady = viewModel.isFirebaseReady,
+                                    connectorStatuses = connectorStatuses,
+                                    cacheStatusMessage = cacheStatusMessage,
+                                    isRefreshingApis = isRefreshingApis,
+                                    onRefreshLiveApis = viewModel::refreshLiveConnections,
+                                    onThemeModeChange = viewModel::setThemeMode,
+                                    onFontSizeChange = viewModel::setFontSizeSp,
+                                    onFontStyleChange = viewModel::setFontStyle,
+                                    onSaveGithubRepo = viewModel::saveGithubRepoSlug,
+                                    onCheckForUpdate = viewModel::checkForUpdates,
+                                    onClearCache = viewModel::clearCacheAndDownloads
+                                )
                             }
                         }
-
-                        item { Spacer(modifier = Modifier.height(16.dp)) }
                     }
                 }
             }
@@ -296,6 +382,7 @@ fun AlBahethApp(
         CitationDetailDialog(
             passage = claim.passage,
             citationNumber = claim.citationNumber,
+            onOpenInReader = viewModel::openCitationInReader,
             onDismiss = viewModel::closeCitation
         )
     }
@@ -304,6 +391,7 @@ fun AlBahethApp(
         CitationDetailDialog(
             passage = passage,
             citationNumber = null,
+            onOpenInReader = viewModel::openCitationInReader,
             onDismiss = viewModel::closeLibraryPassage
         )
     }
@@ -329,6 +417,16 @@ fun AlBahethApp(
             onDismiss = viewModel::closeVideoStudio
         )
     }
+
+    UpdateCheckerDialog(
+        state = updateDialogState,
+        currentRepoSlug = appSettings.githubRepoSlug,
+        onSaveAndCheckRepo = viewModel::saveRepoAndCheckUpdate,
+        onDownloadAndInstall = viewModel::downloadAndInstallUpdate,
+        onInstallDownloadedFile = viewModel::installDownloadedApk,
+        onRetryCheck = { viewModel.checkForUpdates() },
+        onDismiss = viewModel::dismissUpdateDialog
+    )
 }
 
 private fun tabIcon(tab: WorkspaceTab, selected: Boolean) = when (tab) {
@@ -336,4 +434,5 @@ private fun tabIcon(tab: WorkspaceTab, selected: Boolean) = when (tab) {
     WorkspaceTab.LIBRARIES -> if (selected) Icons.AutoMirrored.Filled.LibraryBooks else Icons.AutoMirrored.Outlined.LibraryBooks
     WorkspaceTab.MCP -> if (selected) Icons.Filled.Hub else Icons.Outlined.Hub
     WorkspaceTab.HISTORY -> if (selected) Icons.Filled.History else Icons.Outlined.History
+    WorkspaceTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
 }

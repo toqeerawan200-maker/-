@@ -4,7 +4,7 @@ import com.example.data.model.LibrarySource
 
 enum class McpConnectionState(val urduLabel: String) {
     CONNECTED("متصل"),
-    LOCAL_INDEX("مقامی MCP انڈیکس"),
+    LOCAL_INDEX("مقامی انڈیکس"),
     DISCONNECTED("منقطع"),
     DISABLED("غیر فعال")
 }

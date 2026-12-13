@@ -519,7 +519,13 @@ private fun McpServerEditDialog(
                         style = MaterialTheme.typography.labelLarge
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(LibrarySource.AL_JAMI, LibrarySource.SHAMELA, LibrarySource.ARCHIVES).forEach { src ->
+                        listOf(
+                            LibrarySource.AL_JAMI,
+                            LibrarySource.SHAMELA,
+                            LibrarySource.TURATH,
+                            LibrarySource.AQIDAH_KALAM,
+                            LibrarySource.ARCHIVES
+                        ).forEach { src ->
                             FilterChip(
                                 selected = source == src,
                                 onClick = { source = src },
