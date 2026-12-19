@@ -71,10 +71,13 @@ enum class BookCategory(val id: String, val urduName: String) {
 
 enum class BookFormat(val id: String, val urduLabel: String) {
     CORPUS("corpus", "کتب خانہ نص"),
-    PDF("pdf", "PDF کتاب"),
+    PDF("pdf", "PDF دستاویز"),
     EPUB("epub", "EPUB کتاب"),
     DOCX("docx", "Word / DOCX"),
-    TEXT("text", "متنی کتاب (TXT)"),
+    TEXT("text", "متنی سورس (TXT)"),
+    PASTE("paste", "پیسٹ شدہ متن"),
+    NOTE("note", "نوٹ سورس"),
+    URL("url", "ویب لنک"),
     JSON("json", "JSON انڈیکس");
 
     companion object {
@@ -92,7 +95,9 @@ data class LibraryBookItem(
     val totalPages: Int,
     val format: BookFormat,
     val localFilePath: String? = null,
-    val sourceUrl: String? = null
+    val sourceUrl: String? = null,
+    val isSelected: Boolean = true,
+    val sourceStatus: String = "انڈیکس شدہ"
 )
 
 data class BookPageContent(
@@ -163,11 +168,55 @@ data class ConnectorStatus(
     val modeLabel: String
 )
 
+enum class ResearchAgentMode(
+    val id: String,
+    val labelUrdu: String,
+    val subtitleUrdu: String
+) {
+    FAST(
+        id = "fast",
+        labelUrdu = "فوری جواب",
+        subtitleUrdu = "مختصر و دوٹوک علمی خلاصہ"
+    ),
+    DEEP_TAHQIQ(
+        id = "deep_tahqiq",
+        labelUrdu = "مکمل تحقیق",
+        subtitleUrdu = "گہرا لغوی، تفسیری اور اصولی استدلال"
+    ),
+    COMPARATIVE(
+        id = "comparative",
+        labelUrdu = "مقارنہ و اختلاف",
+        subtitleUrdu = "مذاہبِ اربعہ و اقوال کا تقابلی جدول"
+    );
+
+    companion object {
+        fun fromId(id: String): ResearchAgentMode =
+            entries.firstOrNull { it.id == id } ?: DEEP_TAHQIQ
+    }
+}
+
+data class ConversationMemoryTurn(
+    val userQuery: String,
+    val assistantSummary: String
+)
+
+data class ResearchConversationItem(
+    val id: String,
+    val userQuery: String,
+    val mode: ResearchAgentMode,
+    val result: ResearchResult
+)
+
 data class ResearchResult(
     val query: String,
     val isFound: Boolean,
     val refusalMessage: String? = null,
     val unifiedAnswerUrdu: String? = null,
+    val verdictBadgeUrdu: String? = null,
+    val questionAnalysisUrdu: String? = null,
+    val searchKeywordsUsed: List<String> = emptyList(),
+    val followUpQuestions: List<String> = emptyList(),
+    val agentMode: ResearchAgentMode = ResearchAgentMode.DEEP_TAHQIQ,
     val claims: List<CitationClaim> = emptyList(),
     val groupedByBook: Map<String, List<LibraryPassage>> = emptyMap(),
     val groupedBySchool: Map<String, List<LibraryPassage>> = emptyMap(),
@@ -190,7 +239,9 @@ data class SamplePrompt(
 data class SearchFilters(
     val selectedSources: Set<LibrarySource> = emptySet(),
     val selectedCategory: BookCategory? = null,
-    val selectedAuthor: String? = null
+    val selectedAuthor: String? = null,
+    val selectedBookTitles: Set<String> = emptySet(),
+    val restrictToSelectedSources: Boolean = false
 ) {
     val activeFilterCount: Int
         get() = selectedSources.size +

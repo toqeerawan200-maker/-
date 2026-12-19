@@ -84,21 +84,42 @@ class AudioNarrationManager(
             NarrationSegment(
                 index = 0,
                 label = "تحقیقی تعارف",
-                textToSpeak = "تحقیقی سوال: ${result.query}۔ مستند علمی ذخائر سے حاصل کردہ حوالہ جات پیش کیے جا رہے ہیں۔",
-                citationRef = "الباحث علمی خلاصہ"
+                textToSpeak = "تحقیقی سوال: ${result.query}۔",
+                citationRef = "الجامع علمی خلاصہ"
             )
         )
-        result.claims.forEachIndexed { idx, claim ->
-            val p = claim.passage
-            val speech = "حوالہ نمبر ${claim.citationNumber}۔ کتاب: ${p.bookTitle}، مصنف: ${p.author}، ${p.volumeAndPage}۔ ${p.urduTranslation}"
-            list.add(
-                NarrationSegment(
-                    index = idx + 1,
-                    label = "${p.bookTitle} (${p.volumeAndPage})",
-                    textToSpeak = speech,
-                    citationRef = "${p.bookTitle} • ${p.author} • ${p.volumeAndPage}"
+        if (result.claims.isNotEmpty()) {
+            result.claims.forEachIndexed { idx, claim ->
+                val p = claim.passage
+                val speech = "حوالہ نمبر ${claim.citationNumber}۔ کتاب: ${p.bookTitle}، مصنف: ${p.author}، ${p.volumeAndPage}۔ ${p.urduTranslation}"
+                list.add(
+                    NarrationSegment(
+                        index = idx + 1,
+                        label = "${p.bookTitle} (${p.volumeAndPage})",
+                        textToSpeak = speech,
+                        citationRef = "${p.bookTitle} • ${p.author} • ${p.volumeAndPage}"
+                    )
                 )
-            )
+            }
+        } else {
+            val cleanEssay = result.unifiedAnswerUrdu.orEmpty()
+                .replace(Regex("https?://\\S+"), "")
+                .replace(Regex("[#*>`]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (cleanEssay.isNotBlank()) {
+                val chunks = cleanEssay.chunked(380)
+                chunks.forEachIndexed { idx, chunk ->
+                    list.add(
+                        NarrationSegment(
+                            index = idx + 1,
+                            label = "علمی تجزیہ (${idx + 1})",
+                            textToSpeak = chunk,
+                            citationRef = "علمی و تحقیقی تجزیہ"
+                        )
+                    )
+                }
+            }
         }
         return list
     }

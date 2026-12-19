@@ -29,6 +29,10 @@ class McpToolExecutor(
     private val dao: ScholarlyDao,
     private val mcpClient: McpClient = McpClient()
 ) {
+    companion object {
+        private val CONTAINS_ARABIC_SCRIPT = Regex("\\p{InArabic}")
+    }
+
     private val moshi: Moshi = Moshi.Builder().build()
     private val mapAdapter = moshi.adapter<Map<String, Any?>>(
         Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
@@ -47,23 +51,14 @@ class McpToolExecutor(
     private val alJamiRetriever = VectorSearchRetriever(listOf(alJamiConnector))
     private val secondaryRetriever = VectorSearchRetriever(secondaryConnectors)
     private val unreachableRemoteMcpCache = ConcurrentHashMap<String, Boolean>()
+    @Volatile
+    private var serversSeeded = false
 
     suspend fun ensureDefaultServersSeeded() = withContext(Dispatchers.IO) {
-        val existingIds = dao.getMcpServers().map { it.id }.toSet()
+        if (serversSeeded) return@withContext
+        val existingServers = dao.getMcpServers()
+        val existingIds = existingServers.map { it.id }.toSet()
         val defaults = listOf(
-            McpServerEntity(
-                id = "mcp_al_jami_default",
-                nameUrdu = "الجامع الکبیر (aljam3.com)",
-                sourceId = LibrarySource.AL_JAMI.id,
-                endpointUrl = AlJamiConnector.MCP_URL,
-                apiKey = "",
-                authHeaderName = "Authorization",
-                isEnabled = true,
-                isPrimaryDefault = true,
-                isCustom = false,
-                connectionStateName = McpConnectionState.LOCAL_INDEX.name,
-                lastStatusDetail = "بنیادی ماخذ (aljam3.com + مقامی انڈیکس)"
-            ),
             McpServerEntity(
                 id = "mcp_shamela_default",
                 nameUrdu = "مکتبہ شاملہ (shamela.ws)",
@@ -72,10 +67,10 @@ class McpToolExecutor(
                 apiKey = "",
                 authHeaderName = "Authorization",
                 isEnabled = true,
-                isPrimaryDefault = false,
+                isPrimaryDefault = true,
                 isCustom = false,
                 connectionStateName = McpConnectionState.LOCAL_INDEX.name,
-                lastStatusDetail = "شاملہ ویب و مقامی انڈیکس فعال"
+                lastStatusDetail = "اولین ترجیح #1 • شاملہ ویب و مقامی انڈیکس فعال"
             ),
             McpServerEntity(
                 id = "mcp_turath_default",
@@ -88,7 +83,20 @@ class McpToolExecutor(
                 isPrimaryDefault = false,
                 isCustom = false,
                 connectionStateName = McpConnectionState.LOCAL_INDEX.name,
-                lastStatusDetail = "التراث (turath.io) لائیو و مقامی انڈیکس فعال"
+                lastStatusDetail = "دوسری ترجیح #2 • التراث (turath.io) لائیو و مقامی انڈیکس فعال"
+            ),
+            McpServerEntity(
+                id = "mcp_al_jami_default",
+                nameUrdu = "الجامع الکبیر (aljam3.com)",
+                sourceId = LibrarySource.AL_JAMI.id,
+                endpointUrl = AlJamiConnector.MCP_URL,
+                apiKey = "",
+                authHeaderName = "Authorization",
+                isEnabled = true,
+                isPrimaryDefault = false,
+                isCustom = false,
+                connectionStateName = McpConnectionState.LOCAL_INDEX.name,
+                lastStatusDetail = "تیسری ترجیح #3 • الجامع الکبیر (aljam3.com + مقامی انڈیکس)"
             ),
             McpServerEntity(
                 id = "mcp_aqidah_default",
@@ -121,6 +129,30 @@ class McpToolExecutor(
         if (defaults.isNotEmpty()) {
             dao.insertMcpServers(defaults)
         }
+
+        // Upgrade existing installs so Shamela is primary default (#1), Turath #2, Al-Jami #3
+        existingServers.firstOrNull { it.id == "mcp_shamela_default" && !it.isPrimaryDefault }?.let { srv ->
+            dao.upsertMcpServer(
+                srv.copy(
+                    isPrimaryDefault = true,
+                    lastStatusDetail = "اولین ترجیح #1 • شاملہ ویب و مقامی انڈیکس فعال"
+                )
+            )
+        }
+        existingServers.firstOrNull { it.id == "mcp_turath_default" && !it.lastStatusDetail.contains("#2") }?.let { srv ->
+            dao.upsertMcpServer(
+                srv.copy(lastStatusDetail = "دوسری ترجیح #2 • التراث (turath.io) لائیو و مقامی انڈیکس فعال")
+            )
+        }
+        existingServers.firstOrNull { it.id == "mcp_al_jami_default" && it.isPrimaryDefault }?.let { srv ->
+            dao.upsertMcpServer(
+                srv.copy(
+                    isPrimaryDefault = false,
+                    lastStatusDetail = "تیسری ترجیح #3 • الجامع الکبیر (aljam3.com + مقامی انڈیکس)"
+                )
+            )
+        }
+        serversSeeded = true
     }
 
     suspend fun testServerConnection(server: McpServerConfig): McpServerConfig {
@@ -183,7 +215,7 @@ class McpToolExecutor(
         ensureDefaultServersSeeded()
         val servers = dao.getMcpServers().map { it.toDomain() }
 
-        when (toolName) {
+        val outcome = when (toolName) {
             "search_aljami" -> executeSearchAlJami(arguments, servers, filters)
             "get_aljami_reference" -> executeGetAlJamiReference(arguments, servers)
             "search_connected_libraries" -> executeSearchConnectedLibraries(arguments, servers, filters)
@@ -199,6 +231,15 @@ class McpToolExecutor(
                 retrievedPassages = emptyList()
             )
         }
+        if (filters.restrictToSelectedSources) {
+            val filtered = outcome.retrievedPassages.filter { it.bookTitle in filters.selectedBookTitles }
+            outcome.copy(
+                retrievedPassages = filtered,
+                toolResult = outcome.toolResult.copy(matchedCount = filtered.size)
+            )
+        } else {
+            outcome
+        }
     }
 
     private suspend fun executeSearchAlJami(
@@ -210,7 +251,7 @@ class McpToolExecutor(
         val categoryStr = arguments["category"]?.trim()?.takeIf { it.isNotBlank() }
         val authorStr = arguments["author"]?.trim()?.takeIf { it.isNotBlank() }
 
-        val alJamiServer = servers.firstOrNull { it.isPrimaryDefault || it.source == LibrarySource.AL_JAMI }
+        val alJamiServer = servers.firstOrNull { it.source == LibrarySource.AL_JAMI }
         if (alJamiServer == null || !alJamiServer.isEnabled) {
             return McpToolExecutionOutcome(
                 toolResult = McpToolCallResult(
@@ -235,7 +276,7 @@ class McpToolExecutor(
                 categoryStr?.let { put("category", it) }
                 authorStr?.let { put("author", it) }
             }
-            val remoteCall = withTimeoutOrNull(3500L) {
+            val remoteCall = withTimeoutOrNull(2200L) {
                 mcpClient.callTool(alJamiServer, "search_aljami", remoteArgs)
             }
 
@@ -270,7 +311,7 @@ class McpToolExecutor(
         val effectiveCategory = filters.selectedCategory
             ?: categoryStr?.let { BookCategory.entries.firstOrNull { c -> c.id == it || c.urduName == it } }
         val effectiveAuthor = filters.selectedAuthor ?: authorStr
-        val matches = alJamiRetriever.retrieve(
+        val localMatches = alJamiRetriever.retrieve(
             query = query,
             filters = SearchFilters(
                 selectedSources = setOf(LibrarySource.AL_JAMI),
@@ -278,11 +319,42 @@ class McpToolExecutor(
                 selectedAuthor = effectiveAuthor
             )
         )
+
+        val liveAlJamiPassages = if (localMatches.size < 2 && query.length >= 3 && CONTAINS_ARABIC_SCRIPT.containsMatchIn(query)) {
+            val compactQuery = VectorSearchRetriever.extractCompactSearchKeywords(query)
+            withTimeoutOrNull(1800L) {
+                val links = alJamiConnector.searchLiveVerifiedLinks(compactQuery.ifBlank { query }).take(2)
+                links.mapIndexedNotNull { idx, (articleTitle, articleUrl) ->
+                    val pages = alJamiConnector.fetchBookPagesFromArticle(articleUrl, articleTitle)
+                    val firstPage = pages.firstOrNull()
+                    val snippet = firstPage?.arabicText?.take(550).orEmpty()
+                    if (snippet.isBlank()) null
+                    else LibraryPassage(
+                        id = "aljami_live_${articleUrl.hashCode()}_$idx",
+                        source = LibrarySource.AL_JAMI,
+                        category = effectiveCategory ?: BookCategory.FIQH,
+                        schoolOfThought = "الجامع الکبیر (aljam3.com)",
+                        bookTitle = articleTitle,
+                        author = "الجامع الکبیر",
+                        volumeAndPage = firstPage?.volumeAndPage ?: "مضمون / صفحہ",
+                        arabicSnippet = snippet,
+                        urduTranslation = "الجامع الکبیر ($articleTitle) سے حاصل شدہ لائیو اقتباس۔",
+                        keywords = emptyList(),
+                        relevanceScore = 0.72,
+                        sourceUrl = articleUrl
+                    )
+                }
+            }.orEmpty()
+        } else {
+            emptyList()
+        }
+
+        val matches = (localMatches + liveAlJamiPassages).distinctBy { it.id }
         return McpToolExecutionOutcome(
             toolResult = McpToolCallResult(
                 toolName = "search_aljami",
                 serverName = alJamiServer.nameUrdu,
-                isRemote = false,
+                isRemote = liveAlJamiPassages.isNotEmpty(),
                 success = true,
                 payloadJson = passagesToJsonPayload("search_aljami", matches),
                 matchedCount = matches.size
@@ -297,7 +369,7 @@ class McpToolExecutor(
     ): McpToolExecutionOutcome {
         val referenceId = arguments["reference_id"].orEmpty().trim()
         val bookTitle = arguments["book_title"].orEmpty().trim()
-        val alJamiServer = servers.firstOrNull { it.isPrimaryDefault || it.source == LibrarySource.AL_JAMI }
+        val alJamiServer = servers.firstOrNull { it.source == LibrarySource.AL_JAMI }
 
         if (alJamiServer != null && alJamiServer.isEnabled && alJamiServer.endpointUrl.isNotBlank()) {
             val remoteCall = mcpClient.callTool(alJamiServer, "get_aljami_reference", arguments)
@@ -354,7 +426,7 @@ class McpToolExecutor(
         val libraryFilter = arguments["library_filter"].orEmpty().trim()
 
         val otherServers = servers.filter {
-            it.isEnabled && !it.isPrimaryDefault && it.id != "mcp_al_jami_default"
+            it.isEnabled && it.id != "mcp_al_jami_default"
         }.filter { server ->
             libraryFilter.isBlank() ||
                 server.source.id.equals(libraryFilter, ignoreCase = true) ||
@@ -365,7 +437,7 @@ class McpToolExecutor(
             .filter { it.endpointUrl.isNotBlank() && unreachableRemoteMcpCache[it.endpointUrl.trim()] != true }
             .map { server ->
                 async {
-                    val res = withTimeoutOrNull(3500L) {
+                    val res = withTimeoutOrNull(2200L) {
                         mcpClient.callTool(server, "search_connected_libraries", mapOf("query" to query))
                     }
                     if (res != null && res.isSuccess) {
@@ -397,11 +469,47 @@ class McpToolExecutor(
             }
         }
 
+        val shamelaLiveAsync = async {
+            val shamelaEnabled = LibrarySource.SHAMELA in enabledLocalSources &&
+                (filters.selectedSources.isEmpty() || LibrarySource.SHAMELA in filters.selectedSources)
+            val compactQuery = VectorSearchRetriever.extractCompactSearchKeywords(query)
+            if (shamelaEnabled && compactQuery.length >= 2 && CONTAINS_ARABIC_SCRIPT.containsMatchIn(compactQuery)) {
+                withTimeoutOrNull(2000L) {
+                    val links = shamelaConnector.searchLiveVerifiedLinks(compactQuery).take(2)
+                    links.mapIndexedNotNull { idx, (bookTitle, bookUrl) ->
+                        val bookId = Regex("""/book/(\d+)""").find(bookUrl)?.groupValues?.get(1)
+                        val page = bookId?.let { shamelaConnector.fetchBookPage(it, 1) }
+                        val snippet = page?.arabicText?.take(520).orEmpty()
+                        if (snippet.isBlank()) null
+                        else LibraryPassage(
+                            id = "shamela_live_${bookUrl.hashCode()}_$idx",
+                            source = LibrarySource.SHAMELA,
+                            category = filters.selectedCategory ?: BookCategory.FIQH,
+                            schoolOfThought = "مکتبہ شاملہ (shamela.ws)",
+                            bookTitle = bookTitle,
+                            author = "المکتبہ الشاملہ",
+                            volumeAndPage = page?.volumeAndPage ?: "مکتبہ شاملہ کتاب",
+                            arabicSnippet = snippet,
+                            urduTranslation = "مکتبہ شاملہ ($bookTitle) سے حاصل شدہ لائیو حوالہ۔",
+                            keywords = emptyList(),
+                            relevanceScore = 0.78,
+                            sourceUrl = page?.pageUrl ?: bookUrl
+                        )
+                    }
+                }.orEmpty()
+            } else {
+                emptyList()
+            }
+        }
+
         val turathLiveAsync = async {
             val turathEnabled = LibrarySource.TURATH in enabledLocalSources &&
                 (filters.selectedSources.isEmpty() || LibrarySource.TURATH in filters.selectedSources)
-            if (turathEnabled && query.length >= 3) {
-                turathConnector.searchLivePassages(query)
+            val compactQuery = VectorSearchRetriever.extractCompactSearchKeywords(query)
+            if (turathEnabled && compactQuery.length >= 2 && CONTAINS_ARABIC_SCRIPT.containsMatchIn(compactQuery)) {
+                withTimeoutOrNull(2200L) {
+                    turathConnector.searchLivePassages(compactQuery)
+                }.orEmpty()
             } else {
                 emptyList()
             }
@@ -417,8 +525,19 @@ class McpToolExecutor(
             }
         }
 
-        val combined = (importedBooksAsync.await() + localMatchesAsync.await() + turathLiveAsync.await() + remoteResults)
-            .distinctBy { it.id }
+        // Priority order: User Books -> Shamela (#1) -> Turath (#2) -> Local/Remote others
+        val merged = (
+            importedBooksAsync.await() +
+                shamelaLiveAsync.await() +
+                localMatchesAsync.await() +
+                turathLiveAsync.await() +
+                remoteResults
+            ).distinctBy { it.id }
+            .sortedWith(
+                compareByDescending<LibraryPassage> { it.relevanceScore }
+                    .thenBy { VectorSearchRetriever.sourcePriorityRank(it.source) }
+            )
+        val combined = merged
 
         McpToolExecutionOutcome(
             toolResult = McpToolCallResult(
@@ -456,6 +575,7 @@ class McpToolExecutor(
                 put("volume_and_page", p.volumeAndPage)
                 put("arabic_snippet", p.arabicSnippet)
                 put("urdu_translation", p.urduTranslation)
+                put("relevance_score", String.format("%.2f", p.relevanceScore))
                 p.sourceUrl?.let { put("source_url", it) }
             }
         }
@@ -463,6 +583,7 @@ class McpToolExecutor(
             mapOf(
                 "tool" to toolName,
                 "total_matches" to passages.size,
+                "relevance_guidance" to "صرف وہی حوالہ منتخب کریں جو صارف کے اصل سوال سے براہِ راست جڑا ہو؛ غیر متعلقہ نتائج کو ہرگز جواب یا حوالہ جات میں شامل نہ کریں۔",
                 "matches" to matchesList
             )
         )

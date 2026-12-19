@@ -124,6 +124,38 @@ class McpToolExecutorTest {
             this.servers.value = map.values.toList()
         }
 
+        override suspend fun updateBookSelected(bookId: String, isSelected: Boolean) {
+            books.value = books.value.map { if (it.id == bookId) it.copy(isSelected = isSelected) else it }
+        }
+
+        override suspend fun updateAllBooksSelected(isSelected: Boolean) {
+            books.value = books.value.map { it.copy(isSelected = isSelected) }
+        }
+
+        override suspend fun renameBookTitle(bookId: String, newTitle: String) {
+            books.value = books.value.map { if (it.id == bookId) it.copy(title = newTitle) else it }
+        }
+
+        override suspend fun getSelectedBooks(): List<BookMetaEntity> =
+            books.value.filter { it.isSelected }
+
+        override suspend fun getPagesForBooks(bookIds: List<String>, limit: Int): List<BookPageEntity> =
+            bookPages.value.filter { it.bookId in bookIds }.take(limit)
+
+        override fun observeNotes(): Flow<List<com.example.data.local.NotebookNoteEntity>> =
+            MutableStateFlow(emptyList())
+
+        override suspend fun upsertNote(note: com.example.data.local.NotebookNoteEntity) {}
+
+        override suspend fun deleteNote(id: String) {}
+
+        override fun observeStudioArtifacts(): Flow<List<com.example.data.local.StudioArtifactEntity>> =
+            MutableStateFlow(emptyList())
+
+        override suspend fun upsertStudioArtifact(artifact: com.example.data.local.StudioArtifactEntity) {}
+
+        override suspend fun deleteStudioArtifact(id: String) {}
+
         override suspend fun deleteCustomMcpServer(id: String) {
             servers.value = servers.value.filterNot { it.id == id && it.isCustom }
         }

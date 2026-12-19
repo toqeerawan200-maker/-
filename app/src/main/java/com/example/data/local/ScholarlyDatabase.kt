@@ -11,13 +11,22 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.data.connectors.ScholarlyTextSanitizer
 import com.example.data.mcp.McpConnectionState
 import com.example.data.mcp.McpServerConfig
 import com.example.data.model.BookCategory
 import com.example.data.model.BookFormat
+import com.example.data.model.EditableSlide
 import com.example.data.model.LibraryBookItem
 import com.example.data.model.LibraryPassage
 import com.example.data.model.LibrarySource
+import com.example.data.model.NotebookJsonCodec
+import com.example.data.model.NotebookNote
+import com.example.data.model.StudioArtifact
+import com.example.data.model.StudioArtifactType
+import com.example.data.model.StudioInfographicData
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "scholarly_passages")
@@ -34,19 +43,21 @@ data class PassageEntity(
     val keywordsJoined: String,
     val sourceUrl: String? = null
 ) {
-    fun toDomain(score: Double = 0.0): LibraryPassage = LibraryPassage(
-        id = id,
-        source = LibrarySource.fromId(sourceId),
-        category = BookCategory.fromId(categoryId),
-        schoolOfThought = schoolOfThought,
-        bookTitle = bookTitle,
-        author = author,
-        volumeAndPage = volumeAndPage,
-        arabicSnippet = arabicSnippet,
-        urduTranslation = urduTranslation,
-        keywords = keywordsJoined.split("|").filter { it.isNotBlank() },
-        relevanceScore = score,
-        sourceUrl = sourceUrl
+    fun toDomain(score: Double = 0.0): LibraryPassage = ScholarlyTextSanitizer.sanitizePassage(
+        LibraryPassage(
+            id = id,
+            source = LibrarySource.fromId(sourceId),
+            category = BookCategory.fromId(categoryId),
+            schoolOfThought = schoolOfThought,
+            bookTitle = bookTitle,
+            author = author,
+            volumeAndPage = volumeAndPage,
+            arabicSnippet = arabicSnippet,
+            urduTranslation = urduTranslation,
+            keywords = keywordsJoined.split("|").filter { it.isNotBlank() },
+            relevanceScore = score,
+            sourceUrl = sourceUrl
+        )
     )
 }
 
@@ -62,20 +73,102 @@ data class BookMetaEntity(
     val formatId: String,
     val localFilePath: String? = null,
     val sourceUrl: String? = null,
-    val addedAtMillis: Long = System.currentTimeMillis()
+    val addedAtMillis: Long = System.currentTimeMillis(),
+    val isSelected: Boolean = true,
+    val sourceStatus: String = "انڈیکس شدہ"
 ) {
-    fun toDomain(): LibraryBookItem = LibraryBookItem(
+    fun toDomain(): LibraryBookItem = ScholarlyTextSanitizer.sanitizeBook(
+        LibraryBookItem(
+            id = id,
+            title = title,
+            author = author,
+            source = LibrarySource.fromId(sourceId),
+            category = BookCategory.fromId(categoryId),
+            schoolOfThought = schoolOfThought,
+            totalPages = totalPages,
+            format = BookFormat.fromId(formatId),
+            localFilePath = localFilePath,
+            sourceUrl = sourceUrl,
+            isSelected = isSelected,
+            sourceStatus = sourceStatus
+        )
+    )
+}
+
+@Entity(tableName = "notebook_notes")
+data class NotebookNoteEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val contentMarkdown: String,
+    val sourceRefLabel: String? = null,
+    val sourceTagsJoined: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+) {
+    fun toDomain(): NotebookNote = NotebookNote(
         id = id,
         title = title,
-        author = author,
-        source = LibrarySource.fromId(sourceId),
-        category = BookCategory.fromId(categoryId),
-        schoolOfThought = schoolOfThought,
-        totalPages = totalPages,
-        format = BookFormat.fromId(formatId),
-        localFilePath = localFilePath,
-        sourceUrl = sourceUrl
+        contentMarkdown = contentMarkdown,
+        sourceRefLabel = sourceRefLabel,
+        sourceTags = sourceTagsJoined.split("|").filter { it.isNotBlank() },
+        createdAtMillis = createdAtMillis,
+        updatedAtMillis = updatedAtMillis
     )
+
+    companion object {
+        fun fromDomain(note: NotebookNote): NotebookNoteEntity = NotebookNoteEntity(
+            id = note.id,
+            title = note.title,
+            contentMarkdown = note.contentMarkdown,
+            sourceRefLabel = note.sourceRefLabel,
+            sourceTagsJoined = note.sourceTags.joinToString("|"),
+            createdAtMillis = note.createdAtMillis,
+            updatedAtMillis = note.updatedAtMillis
+        )
+    }
+}
+
+@Entity(tableName = "notebook_studio_artifacts")
+data class StudioArtifactEntity(
+    @PrimaryKey val id: String,
+    val typeId: String,
+    val title: String,
+    val contentMarkdown: String = "",
+    val slidesJson: String = "",
+    val infographicJson: String = "",
+    val selectedSourceCount: Int = 0,
+    val modelUsed: String = "",
+    val updatedAtMillis: Long = System.currentTimeMillis()
+) {
+    fun toDomain(): StudioArtifact {
+        val slides = NotebookJsonCodec.decodeSlides(slidesJson)
+        val infographic = NotebookJsonCodec.decodeInfographic(infographicJson)
+        return StudioArtifact(
+            id = id,
+            type = StudioArtifactType.fromId(typeId),
+            title = title,
+            contentMarkdown = contentMarkdown,
+            slides = slides,
+            infographic = infographic,
+            selectedSourceCount = selectedSourceCount,
+            modelUsed = modelUsed,
+            updatedAtMillis = updatedAtMillis
+        )
+    }
+
+    companion object {
+        fun fromDomain(artifact: StudioArtifact): StudioArtifactEntity = StudioArtifactEntity(
+            id = artifact.id,
+            typeId = artifact.type.id,
+            title = artifact.title,
+            contentMarkdown = artifact.contentMarkdown,
+            slidesJson = NotebookJsonCodec.encodeSlides(artifact.slides),
+            infographicJson = NotebookJsonCodec.encodeInfographic(artifact.infographic),
+            selectedSourceCount = artifact.selectedSourceCount,
+            modelUsed = artifact.modelUsed,
+            updatedAtMillis = artifact.updatedAtMillis
+        )
+    }
 }
 
 @Entity(
@@ -231,6 +324,39 @@ interface ScholarlyDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMcpServers(servers: List<McpServerEntity>)
 
+    @Query("UPDATE book_metas SET isSelected = :isSelected WHERE id = :bookId")
+    suspend fun updateBookSelected(bookId: String, isSelected: Boolean)
+
+    @Query("UPDATE book_metas SET isSelected = :isSelected")
+    suspend fun updateAllBooksSelected(isSelected: Boolean)
+
+    @Query("UPDATE book_metas SET title = :newTitle WHERE id = :bookId")
+    suspend fun renameBookTitle(bookId: String, newTitle: String)
+
+    @Query("SELECT * FROM book_metas WHERE isSelected = 1")
+    suspend fun getSelectedBooks(): List<BookMetaEntity>
+
+    @Query("SELECT * FROM book_pages WHERE bookId IN (:bookIds) LIMIT :limit")
+    suspend fun getPagesForBooks(bookIds: List<String>, limit: Int = 24): List<BookPageEntity>
+
+    @Query("SELECT * FROM notebook_notes ORDER BY updatedAtMillis DESC")
+    fun observeNotes(): Flow<List<NotebookNoteEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNote(note: NotebookNoteEntity)
+
+    @Query("DELETE FROM notebook_notes WHERE id = :id")
+    suspend fun deleteNote(id: String)
+
+    @Query("SELECT * FROM notebook_studio_artifacts ORDER BY updatedAtMillis DESC")
+    fun observeStudioArtifacts(): Flow<List<StudioArtifactEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStudioArtifact(artifact: StudioArtifactEntity)
+
+    @Query("DELETE FROM notebook_studio_artifacts WHERE id = :id")
+    suspend fun deleteStudioArtifact(id: String)
+
     @Query("DELETE FROM mcp_servers WHERE id = :id AND isCustom = 1")
     suspend fun deleteCustomMcpServer(id: String)
 }
@@ -241,9 +367,11 @@ interface ScholarlyDao {
         BookMetaEntity::class,
         BookPageEntity::class,
         ResearchHistoryEntity::class,
-        McpServerEntity::class
+        McpServerEntity::class,
+        NotebookNoteEntity::class,
+        StudioArtifactEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class ScholarlyDatabase : RoomDatabase() {
@@ -253,6 +381,41 @@ abstract class ScholarlyDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: ScholarlyDatabase? = null
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE book_metas ADD COLUMN isSelected INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE book_metas ADD COLUMN sourceStatus TEXT NOT NULL DEFAULT 'انڈیکس شدہ'")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS notebook_notes (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        contentMarkdown TEXT NOT NULL,
+                        sourceRefLabel TEXT,
+                        sourceTagsJoined TEXT NOT NULL,
+                        createdAtMillis INTEGER NOT NULL,
+                        updatedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS notebook_studio_artifacts (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        typeId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        contentMarkdown TEXT NOT NULL,
+                        slidesJson TEXT NOT NULL,
+                        infographicJson TEXT NOT NULL,
+                        selectedSourceCount INTEGER NOT NULL,
+                        modelUsed TEXT NOT NULL,
+                        updatedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): ScholarlyDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -261,6 +424,7 @@ abstract class ScholarlyDatabase : RoomDatabase() {
                     "al_baheth_scholarly.db"
                 )
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+                    .addMigrations(MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

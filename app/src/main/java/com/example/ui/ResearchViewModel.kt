@@ -15,12 +15,19 @@ import com.example.data.model.BookFormat
 import com.example.data.model.CatalogSearchHit
 import com.example.data.model.CitationClaim
 import com.example.data.model.ConnectorStatus
+import com.example.data.model.ConversationMemoryTurn
 import com.example.data.model.LibraryBookItem
 import com.example.data.model.LibraryPassage
 import com.example.data.model.LibrarySource
+import com.example.data.model.NotebookNote
+import com.example.data.model.ResearchAgentMode
+import com.example.data.model.ResearchConversationItem
 import com.example.data.model.ResearchResult
 import com.example.data.model.SamplePrompt
 import com.example.data.model.SearchFilters
+import com.example.data.model.StudioArtifact
+import com.example.data.model.StudioArtifactType
+import com.example.data.model.StudioInfographicData
 import com.example.data.repository.ResearchRepository
 import com.example.data.settings.AppSettings
 import com.example.data.settings.FontStyleOption
@@ -30,8 +37,10 @@ import com.example.data.update.AppUpdateManager
 import com.example.data.update.GithubReleaseInfo
 import com.example.data.update.InstallLaunchResult
 import com.example.data.update.UpdateCheckResult
+import com.google.firebase.ai.type.UnknownException
 import com.example.studio.AudioNarrationManager
 import com.example.studio.AudioStudioState
+import com.example.studio.InfographicExporter
 import com.example.studio.VideoAspectFormat
 import com.example.studio.VideoLectureGenerator
 import com.example.studio.VideoSlideScene
@@ -46,11 +55,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.UUID
 
 enum class WorkspaceTab(val titleUrdu: String) {
     RESEARCH("تحقیق"),
-    LIBRARIES("کتب خانہ"),
-    MCP("روابط"),
+    SOURCES("سورسز"),
+    STUDIO("اسٹوڈیو"),
     HISTORY("تاریخ"),
     SETTINGS("سیٹنگز")
 }
@@ -81,6 +91,7 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
 
     val audioManager = AudioNarrationManager(application, repository.aiRepository, viewModelScope)
     val videoGenerator = VideoLectureGenerator(application)
+    val infographicExporter = InfographicExporter(application)
 
     val isFirebaseReady: Boolean = FirebaseSafetyHelper.isFirebaseAvailable(application)
 
@@ -89,6 +100,15 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
 
     private val _queryInput = MutableStateFlow("")
     val queryInput: StateFlow<String> = _queryInput.asStateFlow()
+
+    private val _followUpInput = MutableStateFlow("")
+    val followUpInput: StateFlow<String> = _followUpInput.asStateFlow()
+
+    private val _agentMode = MutableStateFlow(ResearchAgentMode.DEEP_TAHQIQ)
+    val agentMode: StateFlow<ResearchAgentMode> = _agentMode.asStateFlow()
+
+    private val _conversationThread = MutableStateFlow<List<ResearchConversationItem>>(emptyList())
+    val conversationThread: StateFlow<List<ResearchConversationItem>> = _conversationThread.asStateFlow()
 
     private val _filters = MutableStateFlow(SearchFilters())
     val filters: StateFlow<SearchFilters> = _filters.asStateFlow()
@@ -146,6 +166,24 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
     private val _updateDialogState = MutableStateFlow(UpdateDialogState())
     val updateDialogState: StateFlow<UpdateDialogState> = _updateDialogState.asStateFlow()
 
+    private val _generatingStudioType = MutableStateFlow<StudioArtifactType?>(null)
+    val generatingStudioType: StateFlow<StudioArtifactType?> = _generatingStudioType.asStateFlow()
+
+    private val _studioMessage = MutableStateFlow<String?>(null)
+    val studioMessage: StateFlow<String?> = _studioMessage.asStateFlow()
+
+    private val _activeNoteEditor = MutableStateFlow<NotebookNote?>(null)
+    val activeNoteEditor: StateFlow<NotebookNote?> = _activeNoteEditor.asStateFlow()
+
+    private val _activeStudioArtifact = MutableStateFlow<StudioArtifact?>(null)
+    val activeStudioArtifact: StateFlow<StudioArtifact?> = _activeStudioArtifact.asStateFlow()
+
+    private val _showMcpManagerOverlay = MutableStateFlow(false)
+    val showMcpManagerOverlay: StateFlow<Boolean> = _showMcpManagerOverlay.asStateFlow()
+
+    private val _isExportingInfographic = MutableStateFlow(false)
+    val isExportingInfographic: StateFlow<Boolean> = _isExportingInfographic.asStateFlow()
+
     val samplePrompts: List<SamplePrompt> = repository.samplePrompts
 
     val appSettings: StateFlow<AppSettings> = settingsRepository.settingsFlow
@@ -155,6 +193,12 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allBooks: StateFlow<List<LibraryBookItem>> = repository.allBooksFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val notes: StateFlow<List<NotebookNote>> = repository.notesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val studioArtifacts: StateFlow<List<StudioArtifact>> = repository.studioArtifactsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val researchHistory: StateFlow<List<ResearchHistoryEntity>> = repository.historyFlow
@@ -227,6 +271,14 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
         _queryInput.value = newQuery
     }
 
+    fun updateFollowUpInput(newQuery: String) {
+        _followUpInput.value = newQuery
+    }
+
+    fun selectAgentMode(mode: ResearchAgentMode) {
+        _agentMode.value = mode
+    }
+
     fun toggleSourceFilter(source: LibrarySource) {
         val current = _filters.value.selectedSources.toMutableSet()
         if (source in current) current.remove(source) else current.add(source)
@@ -252,39 +304,112 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
     fun runSamplePrompt(prompt: SamplePrompt) {
         _queryInput.value = prompt.queryText
         _activeTab.value = WorkspaceTab.RESEARCH
-        submitQuery(prompt.queryText)
+        _conversationThread.value = emptyList()
+        submitQuery(prompt.queryText, isFollowUp = false)
     }
 
     fun runHistoryQuery(queryText: String) {
         _queryInput.value = queryText
         _activeTab.value = WorkspaceTab.RESEARCH
-        submitQuery(queryText)
+        _conversationThread.value = emptyList()
+        submitQuery(queryText, isFollowUp = false)
     }
 
-    fun submitQuery(customQuery: String = _queryInput.value) {
+    fun submitFollowUp(question: String = _followUpInput.value) {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) return
+        _followUpInput.value = ""
+        _queryInput.value = trimmed
+        submitQuery(trimmed, isFollowUp = true)
+    }
+
+    fun submitQuery(
+        customQuery: String = _queryInput.value,
+        isFollowUp: Boolean = false
+    ) {
         val trimmed = customQuery.trim()
         if (trimmed.isEmpty()) return
+
+        val currentMode = _agentMode.value
+        val memoryTurns = if (isFollowUp) {
+            _conversationThread.value.takeLast(3).map { item ->
+                ConversationMemoryTurn(
+                    userQuery = item.userQuery,
+                    assistantSummary = item.result.unifiedAnswerUrdu
+                        .orEmpty()
+                        .take(500)
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        if (!isFollowUp) {
+            _conversationThread.value = emptyList()
+        }
 
         viewModelScope.launch {
             _uiState.value = ResearchUiState.Fetching(
                 query = trimmed,
-                statusMessage = "مستند اسلامی کتب خانوں میں تحقیق جاری ہے…"
+                statusMessage = when (currentMode) {
+                    ResearchAgentMode.FAST -> "فوری علمی تجزیہ جاری ہے…"
+                    ResearchAgentMode.COMPARATIVE -> "مذاہبِ فکر و اقوال کا تقابل کیا جا رہا ہے…"
+                    ResearchAgentMode.DEEP_TAHQIQ -> "گہرا تفسیری و اصولی استدلال جاری ہے…"
+                }
             )
             try {
-                val result = repository.executeResearchQuery(trimmed, _filters.value)
+                val booksSnapshot = allBooks.value
+                val selectedBooks = booksSnapshot.filter { it.isSelected }
+                val effectiveFilters = if (booksSnapshot.isNotEmpty() && selectedBooks.size < booksSnapshot.size) {
+                    _filters.value.copy(
+                        restrictToSelectedSources = true,
+                        selectedBookTitles = selectedBooks.map { it.title }.toSet()
+                    )
+                } else {
+                    _filters.value
+                }
+                val result = repository.executeResearchQuery(
+                    query = trimmed,
+                    filters = effectiveFilters,
+                    agentMode = currentMode,
+                    conversationHistory = memoryTurns,
+                    onStageUpdate = { stageMessage ->
+                        if (_uiState.value is ResearchUiState.Fetching) {
+                            _uiState.value = ResearchUiState.Fetching(
+                                query = trimmed,
+                                statusMessage = stageMessage
+                            )
+                        }
+                    }
+                )
+                if (result.isFound) {
+                    val newItem = ResearchConversationItem(
+                        id = "${result.timestampMillis}_${_conversationThread.value.size}",
+                        userQuery = trimmed,
+                        mode = currentMode,
+                        result = result
+                    )
+                    _conversationThread.value = (_conversationThread.value + newItem).takeLast(12)
+                }
                 _uiState.value = ResearchUiState.ResultReady(result)
             } catch (e: TimeoutCancellationException) {
                 Log.e("ResearchViewModel", "Firebase AI research query timed out", e)
                 _uiState.value = ResearchUiState.Error(
-                    "لائیو AI سے جواب موصول ہونے میں وقت زیادہ لگ گیا، براہِ کرم دوبارہ کوشش کریں۔"
+                    "لائیو AI سے جواب موصول ہونے میں وقت زیادہ لگ گیا، براہِ کرم دوبارہ کوشش کریں یا 'فوری جواب' موڈ منتخب کریں۔"
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("ResearchViewModel", "Research query failed", e)
-                _uiState.value = ResearchUiState.Error(
-                    e.localizedMessage ?: "تحقیقی تلاش کے دوران خرابی پیش آئی"
-                )
+                val causeInfo = e.cause?.let { " | cause=${it.javaClass.simpleName}: ${it.message}" }.orEmpty()
+                Log.e("ResearchViewModel", "Research query failed$causeInfo", e)
+                val friendlyMessage = when {
+                    e is UnknownException ||
+                        e.localizedMessage.orEmpty().contains("Something unexpected happened", ignoreCase = true) ->
+                        "نیٹ ورک یا لائیو AI سروس سے رابطے میں عارضی رکاوٹ پیش آئی۔ براہِ کرم انٹرنیٹ چیک کریں اور دوبارہ کوشش کریں۔"
+                    !e.localizedMessage.isNullOrBlank() -> e.localizedMessage!!
+                    else -> "تحقیقی تلاش کے دوران خرابی پیش آئی۔ براہِ کرم دوبارہ کوشش کریں۔"
+                }
+                _uiState.value = ResearchUiState.Error(friendlyMessage)
             }
         }
     }
@@ -754,6 +879,8 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
     fun resetToHome() {
         _uiState.value = ResearchUiState.Idle
         _queryInput.value = ""
+        _followUpInput.value = ""
+        _conversationThread.value = emptyList()
     }
 
     fun openCitation(claim: CitationClaim) {
@@ -872,6 +999,249 @@ class ResearchViewModel(application: Application) : AndroidViewModel(application
                 }
             )
         }
+    }
+
+    fun openMcpManager() {
+        _showMcpManagerOverlay.value = true
+    }
+
+    fun closeMcpManager() {
+        _showMcpManagerOverlay.value = false
+    }
+
+    fun toggleBookSelected(book: LibraryBookItem) {
+        viewModelScope.launch {
+            repository.setBookSelected(book.id, !book.isSelected)
+        }
+    }
+
+    fun selectAllBooks() {
+        viewModelScope.launch {
+            repository.setAllBooksSelected(true)
+            _libraryImportStatus.value = "تمام سورسز منتخب کر لیے گئے"
+        }
+    }
+
+    fun deselectAllBooks() {
+        viewModelScope.launch {
+            repository.setAllBooksSelected(false)
+            _libraryImportStatus.value = "تمام سورسز غیر منتخب کر دیے گئے"
+        }
+    }
+
+    fun renameBook(book: LibraryBookItem, newTitle: String) {
+        viewModelScope.launch {
+            repository.renameBook(book.id, newTitle)
+            _libraryImportStatus.value = "سورس کا نام «${newTitle.trim()}» کر دیا گیا"
+        }
+    }
+
+    fun addPastedTextSource(
+        title: String,
+        content: String,
+        author: String = "پیسٹ شدہ متن",
+        category: BookCategory = BookCategory.FIQH
+    ) {
+        viewModelScope.launch {
+            _isImportingBook.value = true
+            val res = repository.addPastedTextSource(title, content, author, category)
+            _libraryImportStatus.value = res.fold(
+                onSuccess = { "«${it.title}» بطور سورس شامل اور انڈیکس ہو گیا" },
+                onFailure = { "سورس شامل کرنے میں خرابی: ${it.localizedMessage}" }
+            )
+            refreshStatuses()
+            _isImportingBook.value = false
+        }
+    }
+
+    fun addWebsiteUrlSource(
+        url: String,
+        title: String = "",
+        category: BookCategory = BookCategory.FIQH
+    ) {
+        viewModelScope.launch {
+            _isImportingBook.value = true
+            _libraryImportStatus.value = "ویب لنک سے متن پڑھا اور انڈیکس کیا جا رہا ہے…"
+            val res = repository.addWebsiteUrlSource(url, title, category)
+            _libraryImportStatus.value = res.fold(
+                onSuccess = { "ویب سورس «${it.title}» شامل اور انڈیکس ہو گیا!" },
+                onFailure = { "ویب لنک شامل کرنے میں خرابی: ${it.localizedMessage}" }
+            )
+            refreshStatuses()
+            _isImportingBook.value = false
+        }
+    }
+
+    fun saveResearchResultToNote(result: ResearchResult) {
+        val body = buildString {
+            appendLine(result.unifiedAnswerUrdu.orEmpty().trim())
+            if (result.claims.isNotEmpty()) {
+                appendLine()
+                appendLine("### مستند حوالہ جات")
+                result.claims.sortedBy { it.citationNumber }.forEach { c ->
+                    appendLine("- [${c.citationNumber}] ${c.passage.bookTitle} (${c.passage.author}، ${c.passage.volumeAndPage})")
+                }
+            }
+        }.trim()
+        val note = NotebookNote(
+            id = "note_${UUID.randomUUID().toString().take(8)}",
+            title = result.query.take(80).ifBlank { "تحقیقی نوٹ" },
+            contentMarkdown = body,
+            sourceRefLabel = result.verdictBadgeUrdu ?: result.agentMode.labelUrdu,
+            sourceTags = result.claims.map { it.passage.bookTitle }.distinct().take(5)
+        )
+        viewModelScope.launch {
+            repository.saveNote(note)
+            _studioMessage.value = "جواب «میرے نوٹس» میں محفوظ ہو گیا — ایڈٹ کرنے کے لیے کھولا گیا"
+            _activeNoteEditor.value = note
+        }
+    }
+
+    fun openNewNoteEditor() {
+        _activeNoteEditor.value = NotebookNote(
+            id = "note_${UUID.randomUUID().toString().take(8)}",
+            title = "نیا تحقیقی نوٹ",
+            contentMarkdown = "## موضوع\n- اہم نکتہ\n"
+        )
+    }
+
+    fun openNoteEditor(note: NotebookNote) {
+        _activeNoteEditor.value = note
+    }
+
+    fun closeNoteEditor() {
+        _activeNoteEditor.value = null
+    }
+
+    fun saveNote(note: NotebookNote) {
+        viewModelScope.launch {
+            repository.saveNote(note)
+            _activeNoteEditor.value = note.copy(updatedAtMillis = System.currentTimeMillis())
+            _studioMessage.value = "نوٹ محفوظ ہو گیا"
+        }
+    }
+
+    fun duplicateNote(note: NotebookNote) {
+        val copy = note.copy(
+            id = "note_${UUID.randomUUID().toString().take(8)}",
+            title = "${note.title} (کاپی)",
+            createdAtMillis = System.currentTimeMillis(),
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            repository.saveNote(copy)
+            _activeNoteEditor.value = copy
+            _studioMessage.value = "نوٹ کی کاپی بنا دی گئی"
+        }
+    }
+
+    fun deleteNote(noteId: String) {
+        viewModelScope.launch {
+            repository.deleteNote(noteId)
+            if (_activeNoteEditor.value?.id == noteId) {
+                _activeNoteEditor.value = null
+            }
+            _studioMessage.value = "نوٹ حذف ہو گیا"
+        }
+    }
+
+    fun convertNoteToSource(note: NotebookNote) {
+        viewModelScope.launch {
+            repository.saveNote(note)
+            val res = repository.convertNoteToSource(note)
+            _studioMessage.value = res.fold(
+                onSuccess = { "نوٹ «${it.title}» بطور سورس انڈیکس اور منتخب ہو گیا!" },
+                onFailure = { "سورس میں تبدیلی ناکام: ${it.localizedMessage}" }
+            )
+            refreshStatuses()
+        }
+    }
+
+    fun clearStudioMessage() {
+        _studioMessage.value = null
+    }
+
+    fun generateStudioArtifact(type: StudioArtifactType, topicHint: String) {
+        if (_generatingStudioType.value != null) return
+        viewModelScope.launch {
+            _generatingStudioType.value = type
+            _studioMessage.value = "منتخب سورسز سے ${type.labelUrdu} تیار کی جا رہی ہے…"
+            val res = repository.generateStudioArtifact(type, topicHint)
+            res.fold(
+                onSuccess = { artifact ->
+                    _activeStudioArtifact.value = artifact
+                    _studioMessage.value = "${type.labelUrdu} تیار ہو گئی (${artifact.selectedSourceCount} سورسز)"
+                },
+                onFailure = { err ->
+                    _studioMessage.value = err.localizedMessage ?: "مواد تیار کرنے میں خرابی پیش آئی"
+                }
+            )
+            _generatingStudioType.value = null
+        }
+    }
+
+    fun openStudioArtifact(artifact: StudioArtifact) {
+        _activeStudioArtifact.value = artifact
+    }
+
+    fun closeStudioArtifact() {
+        _activeStudioArtifact.value = null
+    }
+
+    fun saveStudioArtifact(artifact: StudioArtifact) {
+        viewModelScope.launch {
+            repository.saveStudioArtifact(artifact)
+            _activeStudioArtifact.value = artifact
+            _studioMessage.value = "تبدیلیاں محفوظ ہو گئیں"
+        }
+    }
+
+    fun deleteStudioArtifact(artifactId: String) {
+        viewModelScope.launch {
+            repository.deleteStudioArtifact(artifactId)
+            if (_activeStudioArtifact.value?.id == artifactId) {
+                _activeStudioArtifact.value = null
+            }
+            _studioMessage.value = "اسٹوڈیو دستاویز حذف ہو گئی"
+        }
+    }
+
+    fun saveArtifactToNote(title: String, markdownContent: String) {
+        val note = NotebookNote(
+            id = "note_${UUID.randomUUID().toString().take(8)}",
+            title = title.take(80).ifBlank { "اسٹوڈیو نوٹ" },
+            contentMarkdown = markdownContent,
+            sourceRefLabel = "اسٹوڈیو"
+        )
+        viewModelScope.launch {
+            repository.saveNote(note)
+            _activeStudioArtifact.value = null
+            _activeNoteEditor.value = note
+            _studioMessage.value = "اسٹوڈیو مواد نوٹ میں منتقل ہو گیا"
+        }
+    }
+
+    fun exportAndShareInfographic(data: StudioInfographicData) {
+        if (_isExportingInfographic.value) return
+        viewModelScope.launch {
+            _isExportingInfographic.value = true
+            _studioMessage.value = "انفوگرافک PNG تصویر تیار کی جا رہی ہے…"
+            val res = infographicExporter.exportInfographicPng(data)
+            res.fold(
+                onSuccess = { uri ->
+                    _studioMessage.value = "انفوگرافک تیار ہے — شیئر مینو کھولا جا رہا ہے"
+                    infographicExporter.sharePngUri(uri, data.title)
+                },
+                onFailure = { err ->
+                    _studioMessage.value = "تصویر برآمد کرنے میں دشواری: ${err.localizedMessage}"
+                }
+            )
+            _isExportingInfographic.value = false
+        }
+    }
+
+    fun sharePlainText(text: String, title: String) {
+        infographicExporter.sharePlainText(text, title)
     }
 
     fun deleteHistory(id: String) {

@@ -181,10 +181,10 @@ class TurathConnector(
         val meta = fetchBookMeta(bestMatch.first)
         meta ?: TurathBookMeta(
             bookId = bestMatch.first,
-            title = bestMatch.second.bookTitle,
-            author = bestMatch.second.author,
+            title = ScholarlyTextSanitizer.cleanBookTitle(bestMatch.second.bookTitle, "التراث کتاب"),
+            author = ScholarlyTextSanitizer.cleanAuthor(bestMatch.second.author, "التراث ڈیجیٹل مکتبہ"),
             totalPages = 10,
-            directBookUrl = "$WEB_BASE_URL/book/${bestMatch.first}/1"
+            directBookUrl = "$WEB_BASE_URL/book/${bestMatch.first}"
         )
     }
 
@@ -274,10 +274,10 @@ class TurathConnector(
 
             TurathBookMeta(
                 bookId = bookId,
-                title = title,
-                author = author,
+                title = ScholarlyTextSanitizer.cleanBookTitle(title, "التراث کتاب #$bookId"),
+                author = author?.let { ScholarlyTextSanitizer.cleanAuthor(it, "التراث ڈیجیٹل مکتبہ") },
                 totalPages = maxPages.coerceAtLeast(1),
-                directBookUrl = "$WEB_BASE_URL/book/$bookId/1"
+                directBookUrl = "$WEB_BASE_URL/book/$bookId"
             )
         }.getOrNull()
     }
@@ -304,12 +304,13 @@ class TurathConnector(
                 ?: metaObj?.get("book_name")?.jsonPrimitive?.contentOrNull
                 ?: "التراث لائبریری"
 
-            val volAndPage = if (!vol.isNullOrBlank()) "ج $vol، ص $pageLabel" else "صفحہ $pageLabel"
+            val volAndPage = ScholarlyTextSanitizer.cleanVolumeAndPage(vol, pageLabel.toIntOrNull() ?: pageNumber)
+                .ifBlank { "صفحہ $pageNumber" }
             LiveRemoteBookPage(
                 pageNumber = pageNumber,
                 totalPages = maxOf(knownTotalPages, pageNumber),
-                chapterTitle = heading,
-                arabicText = cleanedText,
+                chapterTitle = ScholarlyTextSanitizer.cleanHeading(heading, "التراث لائبریری"),
+                arabicText = ScholarlyTextSanitizer.cleanSnippet(cleanedText),
                 volumeAndPage = volAndPage,
                 pageUrl = "$WEB_BASE_URL/book/$bookId/$pageNumber"
             )
@@ -327,36 +328,76 @@ class TurathConnector(
             for (index in 0 until minOf(dataArray.size, 8)) {
                 val item = dataArray[index] as? JsonObject ?: continue
                 val bookId = item["book_id"]?.jsonPrimitive?.intOrNull
-                val pageNum = item["page"]?.jsonPrimitive?.intOrNull
-                    ?: item["page_id"]?.jsonPrimitive?.intOrNull
-                    ?: 1
-                val rawText = item["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    .replace(HTML_TAG_REGEX, " ")
-                    .replace(Regex("\\s+"), " ")
-                    .trim()
-                val bookName = item["book_name"]?.jsonPrimitive?.contentOrNull
-                    ?: item["meta"]?.jsonPrimitive?.contentOrNull
-                    ?: if (bookId != null) "التراث کتاب #$bookId" else "التراث لائبریری"
-                val authorName = item["author_name"]?.jsonPrimitive?.contentOrNull ?: "التراث ڈیجیٹل مکتبہ"
+                    ?: item["book_id"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+
+                // Properly decode item["meta"] whether it is a JSON object or a JSON-encoded string
+                val parsedMeta = when (val metaElem = item["meta"]) {
+                    is JsonObject -> ScholarlyTextSanitizer.parseTurathMetaObject(metaElem)
+                    is JsonPrimitive -> ScholarlyTextSanitizer.parseTurathMetaJson(metaElem.contentOrNull)
+                    else -> null
+                }
+
+                val explicitPageNum = (item["page"] as? JsonPrimitive)?.intOrNull
+                    ?: (item["page"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                    ?: (item["page_id"] as? JsonPrimitive)?.intOrNull
+                    ?: (item["page_id"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                    ?: parsedMeta?.pageNumber
+                val validPageNum = explicitPageNum?.takeIf { it > 0 }
+
+                val rawText = ScholarlyTextSanitizer.cleanSnippet(
+                    cleanHtmlBody((item["text"] as? JsonPrimitive)?.contentOrNull.orEmpty())
+                )
+
+                val rawBookName = (item["k_name"] as? JsonPrimitive)?.contentOrNull
+                    ?: (item["book_name"] as? JsonPrimitive)?.contentOrNull
+                    ?: parsedMeta?.bookName
+                    ?: parsedMeta?.heading
+                val bookName = ScholarlyTextSanitizer.cleanBookTitle(
+                    rawBookName,
+                    fallback = if (bookId != null) "التراث کتاب #$bookId" else "التراث لائبریری"
+                )
+
+                val rawAuthor = (item["author_name"] as? JsonPrimitive)?.contentOrNull
+                    ?: (item["author"] as? JsonPrimitive)?.contentOrNull
+                    ?: parsedMeta?.authorName
+                val authorName = ScholarlyTextSanitizer.cleanAuthor(rawAuthor, "التراث ڈیجیٹل مکتبہ")
+
+                val rawVol = (item["vol"] as? JsonPrimitive)?.contentOrNull ?: parsedMeta?.volume
+                val volAndPage = ScholarlyTextSanitizer.cleanVolumeAndPage(
+                    volume = rawVol,
+                    pageNumber = validPageNum,
+                    rawLabel = parsedMeta?.heading
+                ).ifBlank { "التراث مکتبہ" }
+
                 if (rawText.isBlank() && bookId == null) continue
 
-                val verifiedUrl = if (bookId != null) {
-                    "$WEB_BASE_URL/book/$bookId/$pageNum"
-                } else {
-                    BookLinkSanitizer.buildDirectBookQueryUrl(LibrarySource.TURATH, bookName)
+                val verifiedUrl = when {
+                    bookId != null && validPageNum != null -> "$WEB_BASE_URL/book/$bookId/$validPageNum"
+                    bookId != null -> "$WEB_BASE_URL/book/$bookId"
+                    else -> BookLinkSanitizer.buildDirectBookQueryUrl(LibrarySource.TURATH, bookName)
+                }
+
+                val headingLabel = parsedMeta?.heading?.takeIf { it.isNotBlank() && it != bookName }
+                val cleanUrduDesc = buildString {
+                    append("التراث لائبریری (")
+                    append(bookName)
+                    if (volAndPage.isNotBlank()) append("، $volAndPage")
+                    append(")")
+                    if (!headingLabel.isNullOrBlank()) append(" — عنوان: $headingLabel")
+                    append(" سے منقول عبارت۔")
                 }
 
                 results.add(
                     LibraryPassage(
-                        id = "turath_live_${bookId ?: index}_$pageNum",
+                        id = "turath_live_${bookId ?: index}_${validPageNum ?: "book"}",
                         source = LibrarySource.TURATH,
                         category = BookCategory.HADITH,
                         schoolOfThought = "التراث لائبریری (اہلِ سنت و تراثِ اسلامی)",
                         bookTitle = bookName,
                         author = authorName,
-                        volumeAndPage = "صفحہ $pageNum",
+                        volumeAndPage = volAndPage,
                         arabicSnippet = rawText.take(650),
-                        urduTranslation = "التراث لائبریری ($bookName، صفحہ $pageNum) سے براہِ راست حاصل شدہ عربی عبارت۔",
+                        urduTranslation = cleanUrduDesc,
                         keywords = emptyList(),
                         relevanceScore = 0.85,
                         sourceUrl = verifiedUrl

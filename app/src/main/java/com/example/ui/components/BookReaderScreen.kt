@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.connectors.BookLinkSanitizer
+import com.example.data.connectors.ScholarlyTextSanitizer
 import com.example.data.model.BookFormat
 import com.example.data.model.BookPageContent
 import com.example.data.model.LibraryBookItem
@@ -99,13 +100,17 @@ fun BookReaderScreen(
     val arabicFontSp = LocalArabicFontSizeSp.current
     var showJumpDialog by remember { mutableStateOf(false) }
 
-    val directBookUrl = remember(book, state.pageContent?.sourceUrl) {
+    val safeTitle = remember(book.title) { ScholarlyTextSanitizer.cleanBookTitle(book.title, "مستند کتاب") }
+    val safeAuthor = remember(book.author) { ScholarlyTextSanitizer.cleanAuthor(book.author, book.source.urduName) }
+
+    val directBookUrl = remember(book, state.pageContent?.sourceUrl, state.pageContent?.volumeAndPage) {
         if (book.format == BookFormat.CORPUS) {
-            BookLinkSanitizer.buildDirectBookQueryUrl(
+            BookLinkSanitizer.resolveVerifiedBookOrPageUrl(
                 source = book.source,
-                bookTitle = book.title,
-                fallbackUrl = state.pageContent?.sourceUrl ?: book.sourceUrl
-            )
+                bookTitle = safeTitle,
+                fallbackUrl = state.pageContent?.sourceUrl ?: book.sourceUrl,
+                volumeAndPage = state.pageContent?.volumeAndPage
+            ).first
         } else {
             (state.pageContent?.sourceUrl ?: book.sourceUrl)
                 ?.takeIf { !BookLinkSanitizer.isBareLibraryRootUrl(it) }
@@ -118,13 +123,13 @@ fun BookReaderScreen(
                 title = {
                     Column {
                         Text(
-                            text = book.title,
+                            text = safeTitle,
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${book.author} • صفحہ ${state.currentPage} از $totalPages",
+                            text = "$safeAuthor • صفحہ ${state.currentPage} از $totalPages",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -322,6 +327,19 @@ fun BookReaderScreen(
 
                 state.pageContent != null -> {
                     val page = state.pageContent
+                    val cleanChapter = remember(page.chapterTitle) {
+                        ScholarlyTextSanitizer.cleanHeading(page.chapterTitle, safeTitle)
+                    }
+                    val cleanVolPage = remember(page.volumeAndPage) {
+                        ScholarlyTextSanitizer.cleanVolumeAndPage(null, null, page.volumeAndPage)
+                            .ifBlank { "صفحہ ${page.pageNumber}" }
+                    }
+                    val cleanArabic = remember(page.arabicText) {
+                        ScholarlyTextSanitizer.cleanSnippet(page.arabicText)
+                    }
+                    val cleanUrdu = remember(page.urduText) {
+                        ScholarlyTextSanitizer.cleanProseText(page.urduText)
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -351,7 +369,7 @@ fun BookReaderScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "${page.chapterTitle} • ${page.volumeAndPage}",
+                                        text = "$cleanChapter • $cleanVolPage",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -422,14 +440,14 @@ fun BookReaderScreen(
                             }
                         }
 
-                        if (page.arabicText.isNotBlank()) {
+                        if (cleanArabic.isNotBlank()) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
                                 shape = RoundedCornerShape(16.dp),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                             ) {
                                 Text(
-                                    text = page.arabicText,
+                                    text = cleanArabic,
                                     fontFamily = ArabicUthmanicFontFamily,
                                     fontSize = arabicFontSp.sp,
                                     lineHeight = (arabicFontSp * 1.85f).sp,
@@ -441,13 +459,13 @@ fun BookReaderScreen(
                             }
                         }
 
-                        if (page.urduText.isNotBlank()) {
+                        if (cleanUrdu.isNotBlank()) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                 shape = RoundedCornerShape(16.dp)
                             ) {
                                 Text(
-                                    text = page.urduText,
+                                    text = cleanUrdu,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier

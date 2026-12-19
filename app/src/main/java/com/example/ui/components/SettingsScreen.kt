@@ -339,7 +339,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "الباحث (Al-Baheth) • ورژن ${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})",
+                        text = "الجامع (Al-Jami) • ورژن ${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

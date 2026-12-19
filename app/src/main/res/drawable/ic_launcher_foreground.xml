@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_baheth_emblem"
+        android:drawable="@drawable/img_baseerah_icon_1797679892370"
         android:gravity="center" />
 </layer-list>

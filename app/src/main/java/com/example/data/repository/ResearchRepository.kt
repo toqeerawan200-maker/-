@@ -5,20 +5,24 @@ import android.graphics.Bitmap
 import android.net.Uri
 import com.example.data.ai.AiRepository
 import com.example.data.ai.FirebaseAiSynthesisRepository
+import com.example.data.ai.StudioGenerationRepository
 import com.example.data.connectors.AlJamiConnector
 import com.example.data.connectors.BookLinkSanitizer
 import com.example.data.connectors.ShamelaConnector
 import com.example.data.connectors.TurathConnector
 import com.example.data.local.McpServerEntity
+import com.example.data.local.NotebookNoteEntity
 import com.example.data.local.PassageEntity
 import com.example.data.local.ResearchHistoryEntity
 import com.example.data.local.ScholarlyDatabase
+import com.example.data.local.StudioArtifactEntity
 import com.example.data.mcp.AlJamiCorpusImporter
 import com.example.data.mcp.McpClient
 import com.example.data.mcp.McpConnectionState
 import com.example.data.mcp.McpServerConfig
 import com.example.data.mcp.McpToolExecutor
 import com.example.data.model.BookCategory
+import com.example.data.model.BookFormat
 import com.example.data.model.BookPageContent
 import com.example.data.model.CatalogSearchHit
 import com.example.data.model.ConnectorStatus
@@ -26,9 +30,12 @@ import com.example.data.model.CorpusRecordDto
 import com.example.data.model.LibraryBookItem
 import com.example.data.model.LibraryPassage
 import com.example.data.model.LibrarySource
+import com.example.data.model.NotebookNote
 import com.example.data.model.ResearchResult
 import com.example.data.model.SamplePrompt
 import com.example.data.model.SearchFilters
+import com.example.data.model.StudioArtifact
+import com.example.data.model.StudioArtifactType
 import com.example.data.reader.BookLibraryRepository
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -59,16 +66,18 @@ class ResearchRepository(
     private val alJamiConnector = AlJamiConnector(dao)
     private val shamelaConnector = ShamelaConnector(dao)
     private val turathConnector = TurathConnector(dao)
+    private val studioGenRepo = StudioGenerationRepository(context)
     private val moshi: Moshi by lazy {
         Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     }
     private val corpusSyncMutex = Mutex()
+    private val verifiedBookLinkCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     @Volatile
     private var isCorpusSynced: Boolean = false
 
     companion object {
         const val STRICT_REFUSAL_URDU =
-            "متصل لائبریریوں (الجامع الکبیر / مکتبہ شاملہ / التراث) میں اس موضوع پر براہِ راست حوالہ نہیں ملا"
+            "متصل لائبریریوں (مکتبہ شاملہ / التراث / الجامع الکبیر) میں اس موضوع پر براہِ راست حوالہ نہیں ملا"
     }
 
     val samplePrompts: List<SamplePrompt> = listOf(
@@ -84,28 +93,28 @@ class ResearchRepository(
             titleUrdu = "اعمال میں نیت اور اخلاص",
             queryText = "اعمال میں نیت کی شرعی حیثیت اور اخلاص کے حوالے سے احادیث اور فقہاء کی آراء کیا ہیں؟",
             category = BookCategory.HADITH,
-            sourceHint = "الجامع الکبیر • صحیح البخاری • المجموع"
+            sourceHint = "مکتبہ شاملہ • التراث • صحیح البخاری • المجموع"
         ),
         SamplePrompt(
             id = "sample_riba",
             titleUrdu = "بیع اور ربا (سود) کی حرمت",
             queryText = "أحل الله البيع وحرم الربا — قرآن و فقہ میں ربا اور سود کی تعریف اور اقسام کیا ہیں؟",
             category = BookCategory.FIQH,
-            sourceHint = "الجامع الکبیر • بدایۃ المجتہد • تفسیر القرطبی"
+            sourceHint = "مکتبہ شاملہ • التراث • بدایۃ المجتہد • تفسیر القرطبی"
         ),
         SamplePrompt(
             id = "sample_zakat",
             titleUrdu = "زکوٰۃ کا نصاب اور مصارف",
             queryText = "زکوٰۃ کے وجوب کی شرائط، سونے چاندی کا نصاب اور آٹھ مصارفِ زکوٰۃ کن کتابوں میں مذکور ہیں؟",
             category = BookCategory.TAFSIR,
-            sourceHint = "الجامع الکبیر • فتاویٰ شامی • تفسیر ابن کثیر"
+            sourceHint = "مکتبہ شاملہ • فتاویٰ شامی • تفسیر ابن کثیر • الجامع"
         ),
         SamplePrompt(
             id = "sample_sabr_badr",
             titleUrdu = "صبر، شکر اور غزوہ بدر",
             queryText = "قرآن و حدیث میں صبر و شکر کی فضیلت اور غزوہ بدر یوم الفرقان کے تاریخی حوالہ جات بیان کریں",
             category = BookCategory.TARIKH,
-            sourceHint = "الجامع الکبیر • صحیح مسلم • البدایہ والنہایہ"
+            sourceHint = "مکتبہ شاملہ • التراث • صحیح مسلم • البدایہ والنہایہ"
         )
     )
 
@@ -113,6 +122,12 @@ class ResearchRepository(
         dao.observeAllPassages().map { list -> list.map { it.toDomain() } }
 
     val allBooksFlow: Flow<List<LibraryBookItem>> = bookLibraryRepository.allBooksFlow
+
+    val notesFlow: Flow<List<NotebookNote>> =
+        dao.observeNotes().map { list -> list.map { it.toDomain() } }
+
+    val studioArtifactsFlow: Flow<List<StudioArtifact>> =
+        dao.observeStudioArtifacts().map { list -> list.map { it.toDomain() } }
 
     val historyFlow: Flow<List<ResearchHistoryEntity>> = dao.observeHistory()
 
@@ -187,9 +202,9 @@ class ResearchRepository(
         ensureCorpusSynced()
         coroutineScope {
             val liveJobs = listOf(
-                async { alJamiConnector.checkHealth() },
                 async { shamelaConnector.checkHealth() },
-                async { turathConnector.checkHealth() }
+                async { turathConnector.checkHealth() },
+                async { alJamiConnector.checkHealth() }
             )
             val liveMap = liveJobs.awaitAll().associateBy { it.source }
             val base = checkAllConnections()
@@ -250,6 +265,119 @@ class ResearchRepository(
 
     suspend fun deleteImportedBook(book: LibraryBookItem) {
         bookLibraryRepository.deleteImportedBook(book)
+    }
+
+    suspend fun setBookSelected(bookId: String, isSelected: Boolean) {
+        bookLibraryRepository.setBookSelected(bookId, isSelected)
+    }
+
+    suspend fun setAllBooksSelected(isSelected: Boolean) {
+        bookLibraryRepository.setAllBooksSelected(isSelected)
+    }
+
+    suspend fun renameBook(bookId: String, newTitle: String) {
+        bookLibraryRepository.renameBook(bookId, newTitle)
+    }
+
+    suspend fun addPastedTextSource(
+        title: String,
+        content: String,
+        author: String = "پیسٹ شدہ متن",
+        category: BookCategory = BookCategory.FIQH
+    ): Result<LibraryBookItem> {
+        ensureCorpusSynced()
+        return bookLibraryRepository.createTextSource(title, content, BookFormat.PASTE, author, category)
+    }
+
+    suspend fun addWebsiteUrlSource(
+        url: String,
+        customTitle: String = "",
+        category: BookCategory = BookCategory.FIQH
+    ): Result<LibraryBookItem> {
+        ensureCorpusSynced()
+        return bookLibraryRepository.addWebsiteUrlSource(url, customTitle, category)
+    }
+
+    suspend fun convertNoteToSource(note: NotebookNote): Result<LibraryBookItem> {
+        ensureCorpusSynced()
+        return bookLibraryRepository.createTextSource(
+            title = note.title,
+            contentText = note.contentMarkdown,
+            format = BookFormat.NOTE,
+            author = "نوٹ بک سورس",
+            category = BookCategory.FIQH
+        )
+    }
+
+    suspend fun saveNote(note: NotebookNote) = withContext(Dispatchers.IO) {
+        dao.upsertNote(NotebookNoteEntity.fromDomain(note.copy(updatedAtMillis = System.currentTimeMillis())))
+    }
+
+    suspend fun deleteNote(noteId: String) = withContext(Dispatchers.IO) {
+        dao.deleteNote(noteId)
+    }
+
+    suspend fun saveStudioArtifact(artifact: StudioArtifact) = withContext(Dispatchers.IO) {
+        dao.upsertStudioArtifact(StudioArtifactEntity.fromDomain(artifact.copy(updatedAtMillis = System.currentTimeMillis())))
+    }
+
+    suspend fun deleteStudioArtifact(artifactId: String) = withContext(Dispatchers.IO) {
+        dao.deleteStudioArtifact(artifactId)
+    }
+
+    suspend fun generateStudioArtifact(
+        type: StudioArtifactType,
+        topicHint: String
+    ): Result<StudioArtifact> = withContext(Dispatchers.IO) {
+        ensureCorpusSynced()
+        val selectedBooks = dao.getSelectedBooks()
+        if (selectedBooks.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalStateException("براہِ کرم پہلے \"سورسز\" میں کم از کم ایک سورس منتخب کریں۔")
+            )
+        }
+        val selectedTitles = selectedBooks.map { it.title }.toSet()
+        val selectedIds = selectedBooks.map { it.id }
+
+        val passages = dao.getAllPassages()
+            .filter { it.bookTitle in selectedTitles }
+            .map { it.toDomain() }
+            .toMutableList()
+
+        // Also include excerpts from selected imported PDF/EPUB/TXT/PASTE/NOTE books
+        val pageSamples = dao.getPagesForBooks(selectedIds.take(12), limit = 16)
+        val bookById = selectedBooks.associateBy { it.id }
+        pageSamples.forEach { pg ->
+            val meta = bookById[pg.bookId] ?: return@forEach
+            if (passages.none { it.bookTitle == meta.title && it.arabicSnippet.take(40) == pg.arabicText.take(40) }) {
+                passages.add(
+                    LibraryPassage(
+                        id = "sel_${pg.id}",
+                        source = LibrarySource.fromId(meta.sourceId),
+                        category = BookCategory.fromId(meta.categoryId),
+                        schoolOfThought = meta.schoolOfThought,
+                        bookTitle = meta.title,
+                        author = meta.author,
+                        volumeAndPage = pg.volumeAndPage,
+                        arabicSnippet = pg.arabicText.take(500),
+                        urduTranslation = pg.urduText.ifBlank { pg.arabicText.take(400) },
+                        keywords = emptyList(),
+                        sourceUrl = meta.sourceUrl
+                    )
+                )
+            }
+        }
+
+        val generated = studioGenRepo.generateStudioArtifact(
+            type = type,
+            topicHint = topicHint,
+            selectedPassages = passages.take(14),
+            selectedSourceNames = selectedBooks.map { it.title }
+        )
+        generated.onSuccess { artifact ->
+            dao.upsertStudioArtifact(StudioArtifactEntity.fromDomain(artifact))
+        }
+        generated
     }
 
     suspend fun resolveBookForReader(
@@ -324,20 +452,7 @@ class ResearchRepository(
                         )
                     }
 
-                // Live Al-Jami' search hits
-                alJamiDeferred.await().forEachIndexed { idx, (articleTitle, url) ->
-                    hits.add(
-                        CatalogSearchHit(
-                            id = "aljami_live_$idx",
-                            title = articleTitle,
-                            subtitle = "الجامع الکبیر (aljam3.com) — براہِ راست صفحہ",
-                            source = LibrarySource.AL_JAMI,
-                            webUrl = url
-                        )
-                    )
-                }
-
-                // Live Shamela search hits
+                // Live Shamela search hits (#1 priority)
                 shamelaDeferred.await().forEachIndexed { idx, (bookTitle, url) ->
                     hits.add(
                         CatalogSearchHit(
@@ -350,19 +465,23 @@ class ResearchRepository(
                     )
                 }
 
-                // Live Turath API search hits
+                // Live Turath API search hits (#2 priority)
                 hits.addAll(turathDeferred.await())
 
-                // Guaranteed direct library search portal links for Al-Jami', Shamela & Turath
-                hits.add(
-                    CatalogSearchHit(
-                        id = "portal_aljami",
-                        title = "«$trimmed» کو الجامع الکبیر (aljam3.com) پر تلاش کریں",
-                        subtitle = "الجامع الکبیر براہِ راست لائبریری پورٹل",
-                        source = LibrarySource.AL_JAMI,
-                        webUrl = "https://aljam3.com/?s=$encoded"
+                // Live Al-Jami' search hits (#3 priority)
+                alJamiDeferred.await().forEachIndexed { idx, (articleTitle, url) ->
+                    hits.add(
+                        CatalogSearchHit(
+                            id = "aljami_live_$idx",
+                            title = articleTitle,
+                            subtitle = "الجامع الکبیر (aljam3.com) — براہِ راست صفحہ",
+                            source = LibrarySource.AL_JAMI,
+                            webUrl = url
+                        )
                     )
-                )
+                }
+
+                // Guaranteed direct library search portal links in priority order: Shamela -> Turath -> Al-Jami'
                 hits.add(
                     CatalogSearchHit(
                         id = "portal_shamela",
@@ -381,6 +500,15 @@ class ResearchRepository(
                         webUrl = "https://app.turath.io/?q=$encoded"
                     )
                 )
+                hits.add(
+                    CatalogSearchHit(
+                        id = "portal_aljami",
+                        title = "«$trimmed» کو الجامع الکبیر (aljam3.com) پر تلاش کریں",
+                        subtitle = "الجامع الکبیر براہِ راست لائبریری پورٹل",
+                        source = LibrarySource.AL_JAMI,
+                        webUrl = "https://aljam3.com/?s=$encoded"
+                    )
+                )
 
                 hits.distinctBy { it.webUrl }
             }
@@ -388,21 +516,27 @@ class ResearchRepository(
 
     suspend fun executeResearchQuery(
         query: String,
-        filters: SearchFilters
+        filters: SearchFilters,
+        agentMode: com.example.data.model.ResearchAgentMode = com.example.data.model.ResearchAgentMode.DEEP_TAHQIQ,
+        conversationHistory: List<com.example.data.model.ConversationMemoryTurn> = emptyList(),
+        onStageUpdate: (String) -> Unit = {}
     ): ResearchResult {
         ensureCorpusSynced()
 
         val synthesis = aiRepository.synthesizeWithMcpTools(
             query = query,
             filters = filters,
-            mcpToolExecutor = mcpToolExecutor
+            mcpToolExecutor = mcpToolExecutor,
+            agentMode = agentMode,
+            conversationHistory = conversationHistory,
+            onStageUpdate = onStageUpdate
         )
 
         val checkedSources = if (filters.selectedSources.isEmpty()) {
             listOf(
-                LibrarySource.AL_JAMI,
                 LibrarySource.SHAMELA,
                 LibrarySource.TURATH,
+                LibrarySource.AL_JAMI,
                 LibrarySource.AQIDAH_KALAM,
                 LibrarySource.ARCHIVES
             )
@@ -410,11 +544,12 @@ class ResearchRepository(
             filters.selectedSources.toList()
         }
 
-        if (!synthesis.isFound || synthesis.claims.isEmpty()) {
+        if (!synthesis.isFound || (synthesis.claims.isEmpty() && synthesis.unifiedAnswerUrdu.isNullOrBlank())) {
             val notFound = ResearchResult(
                 query = query,
                 isFound = false,
                 refusalMessage = STRICT_REFUSAL_URDU,
+                agentMode = agentMode,
                 checkedSources = checkedSources,
                 invokedMcpTools = synthesis.invokedMcpTools,
                 modelUsed = synthesis.modelUsed
@@ -432,68 +567,88 @@ class ResearchRepository(
             return notFound
         }
 
-        // Safely enrich Shamela/Turath/Al-Jami URLs from live verified results or deterministic book links; never use bare root URLs
-        val verifiedLinkCache = mutableMapOf<String, String?>()
-        val enrichedClaims = synthesis.claims.map { claim ->
-            val p = claim.passage
-            val rawUrl = p.sourceUrl
-            val finalUrl = if (BookLinkSanitizer.hasSpecificBookOrArticlePath(rawUrl)) {
-                rawUrl!!
-            } else {
-                val resolved = verifiedLinkCache.getOrPut("${p.source.id}:${p.bookTitle}") {
-                    when (p.source) {
-                        LibrarySource.SHAMELA -> {
-                            shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
-                                .firstOrNull { (title, url) ->
-                                    BookLinkSanitizer.hasSpecificBookOrArticlePath(url) &&
-                                        (title.contains(p.bookTitle.take(8)) || p.bookTitle.contains(title.take(8)))
-                                }?.second
-                                ?: turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
+        // Safely enrich Shamela/Turath/Al-Jami URLs in parallel with session caching & tight timeout
+        val enrichedClaims = coroutineScope {
+            synthesis.claims.map { claim ->
+                async(Dispatchers.IO) {
+                    val p = claim.passage
+                    val rawUrl = p.sourceUrl
+                    val finalUrl = if (BookLinkSanitizer.hasSpecificBookOrArticlePath(rawUrl)) {
+                        rawUrl!!
+                    } else {
+                        val cacheKey = "${p.source.id}:${p.bookTitle}"
+                        val cached = verifiedBookLinkCache[cacheKey]
+                        val resolved = cached ?: kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                            when (p.source) {
+                                LibrarySource.SHAMELA -> {
+                                    shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
+                                        .firstOrNull { (title, url) ->
+                                            BookLinkSanitizer.hasSpecificBookOrArticlePath(url) &&
+                                                (title.contains(p.bookTitle.take(8)) || p.bookTitle.contains(title.take(8)))
+                                        }?.second
+                                        ?: turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
+                                }
+                                LibrarySource.TURATH -> {
+                                    turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
+                                        ?: shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
+                                            .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
+                                }
+                                LibrarySource.AL_JAMI -> {
+                                    alJamiConnector.searchLiveVerifiedLinks(p.bookTitle)
+                                        .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
+                                        ?: shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
+                                            .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
+                                        ?: turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
+                                }
+                                else -> {
+                                    turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
+                                        ?: shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
+                                            .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
+                                }
+                            }
+                        }?.also { foundUrl ->
+                            if (BookLinkSanitizer.hasSpecificBookOrArticlePath(foundUrl)) {
+                                verifiedBookLinkCache[cacheKey] = foundUrl
+                            }
                         }
-                        LibrarySource.TURATH -> {
-                            turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
-                                ?: shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
-                                    .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
-                        }
-                        LibrarySource.AL_JAMI -> {
-                            alJamiConnector.searchLiveVerifiedLinks(p.bookTitle)
-                                .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
-                                ?: shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
-                                    .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
-                                ?: turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
-                        }
-                        else -> {
-                            turathConnector.findBookByTitle(p.bookTitle)?.directBookUrl
-                                ?: shamelaConnector.searchLiveVerifiedLinks(p.bookTitle)
-                                    .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
-                                ?: alJamiConnector.searchLiveVerifiedLinks(p.bookTitle)
-                                    .firstOrNull { BookLinkSanitizer.hasSpecificBookOrArticlePath(it.second) }?.second
-                        }
+                        resolved ?: BookLinkSanitizer.buildDirectBookQueryUrl(p.source, p.bookTitle, rawUrl)
+                    }
+                    if (finalUrl != p.sourceUrl) {
+                        claim.copy(passage = p.copy(sourceUrl = finalUrl))
+                    } else {
+                        claim
                     }
                 }
-                resolved ?: BookLinkSanitizer.buildDirectBookQueryUrl(p.source, p.bookTitle, rawUrl)
-            }
-            if (finalUrl != p.sourceUrl) {
-                claim.copy(passage = p.copy(sourceUrl = finalUrl))
-            } else {
-                claim
-            }
+            }.awaitAll()
         }
 
         val allPassages = enrichedClaims.map { it.passage }
         val groupedByBook = allPassages.groupBy { it.bookTitle }
         val groupedBySchool = allPassages.groupBy { it.schoolOfThought }
+        val effectiveSources = buildList {
+            addAll(checkedSources)
+            if (synthesis.groundingWebLinks.isNotEmpty() && LibrarySource.GOOGLE_GROUNDING !in checkedSources) {
+                add(LibrarySource.GOOGLE_GROUNDING)
+            }
+        }
 
         val result = ResearchResult(
             query = query,
             isFound = true,
             refusalMessage = null,
             unifiedAnswerUrdu = synthesis.unifiedAnswerUrdu,
+            verdictBadgeUrdu = synthesis.verdictBadgeUrdu,
+            questionAnalysisUrdu = synthesis.questionAnalysisUrdu,
+            searchKeywordsUsed = synthesis.searchKeywordsUsed,
+            followUpQuestions = synthesis.followUpQuestions,
+            agentMode = synthesis.agentMode,
             claims = enrichedClaims,
             groupedByBook = groupedByBook,
             groupedBySchool = groupedBySchool,
-            checkedSources = checkedSources,
+            checkedSources = effectiveSources,
             invokedMcpTools = synthesis.invokedMcpTools,
+            webSearchQueries = synthesis.webSearchQueries,
+            groundingWebLinks = synthesis.groundingWebLinks,
             modelUsed = synthesis.modelUsed
         )
 
@@ -502,8 +657,10 @@ class ResearchRepository(
                 id = UUID.randomUUID().toString(),
                 queryText = query,
                 isFound = true,
-                citationCount = enrichedClaims.size,
-                topBookTitle = enrichedClaims.first().passage.bookTitle,
+                citationCount = enrichedClaims.size + synthesis.groundingWebLinks.size,
+                topBookTitle = enrichedClaims.firstOrNull()?.passage?.bookTitle
+                    ?: synthesis.groundingWebLinks.firstOrNull()?.title
+                    ?: "تحقیقی و استدلالی تجزیہ",
                 timestampMillis = result.timestampMillis
             )
         )

@@ -210,7 +210,7 @@ class BookLibraryRepository(
                 val updated = persistResolvedRemotePage(
                     currentMeta,
                     page1.copy(totalPages = maxOf(knownTotal, page1.totalPages)),
-                    "https://app.turath.io/book/$existingTurathId/1"
+                    "https://app.turath.io/book/$existingTurathId"
                 )
                 return@withContext updated.toDomain()
             }
@@ -473,8 +473,25 @@ class BookLibraryRepository(
                 val matchingPassages = dao.getAllPassages().filter { it.bookTitle == passage.bookTitle }
                 val corpusIdx = matchingPassages.indexOfFirst { it.id == passage.id }
 
+                // Exact phrase search inside loaded book pages when URL lacks an explicit page number
+                val snippetPage = if (urlPage == null && passage.arabicSnippet.length >= 12) {
+                    val probe = passage.arabicSnippet
+                        .replace(Regex("[^\\p{L}\\s]"), " ")
+                        .split(Regex("\\s+"))
+                        .filter { it.length >= 3 }
+                        .take(3)
+                        .joinToString(" ")
+                        .trim()
+                    if (probe.length >= 6) {
+                        dao.searchBookPagesByKeyword(probe, limit = 10)
+                            .firstOrNull { it.bookId == resolved.id }
+                            ?.pageNumber
+                    } else null
+                } else null
+
                 val desiredPage = when {
                     urlPage != null -> urlPage
+                    snippetPage != null -> snippetPage
                     resolved.totalPages > 5 && singleVolPage != null && singleVolPage <= resolved.totalPages -> singleVolPage
                     corpusIdx >= 0 -> corpusIdx + 1
                     else -> 1
@@ -818,6 +835,189 @@ class BookLibraryRepository(
             dao.insertBookPages(batch)
         }
         return meta.toDomain()
+    }
+
+    suspend fun createTextSource(
+        title: String,
+        contentText: String,
+        format: BookFormat,
+        author: String = "صارف کا شامل کردہ سورس",
+        category: BookCategory = BookCategory.FIQH
+    ): Result<LibraryBookItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanTitle = title.trim().ifBlank { "تحقیقی متن (${System.currentTimeMillis() % 10000})" }
+            val cleanBody = contentText.trim()
+            require(cleanBody.isNotBlank()) { "متن خالی ہے، براہِ کرم کچھ تحریر شامل کریں۔" }
+
+            val bookId = "${format.id}_${UUID.randomUUID().toString().take(8)}"
+            val chunks = paginateTextChunks(cleanBody, CHUNK_CHARS).ifEmpty { listOf(cleanBody) }
+            val pages = chunks.mapIndexed { idx, chunk ->
+                val pageNum = idx + 1
+                BookPageEntity(
+                    id = "${bookId}_p_$pageNum",
+                    bookId = bookId,
+                    pageNumber = pageNum,
+                    chapterTitle = if (chunks.size == 1) cleanTitle else "صفحہ $pageNum",
+                    arabicText = chunk,
+                    urduText = "",
+                    volumeAndPage = "صفحہ $pageNum"
+                )
+            }
+            val meta = BookMetaEntity(
+                id = bookId,
+                title = cleanTitle,
+                author = author.trim().ifBlank { "ذاتی سورس" },
+                sourceId = LibrarySource.USER_BOOKS.id,
+                categoryId = category.id,
+                schoolOfThought = format.urduLabel,
+                totalPages = pages.size,
+                formatId = format.id,
+                localFilePath = null,
+                sourceUrl = null,
+                isSelected = true,
+                sourceStatus = "انڈیکس شدہ"
+            )
+            dao.upsertBookMeta(meta)
+            pages.chunked(30).forEach { batch ->
+                yield()
+                dao.insertBookPages(batch)
+            }
+            // Also index top excerpt as a searchable passage so inline citations work immediately
+            val firstChunk = chunks.first().take(700)
+            dao.insertPassages(
+                listOf(
+                    PassageEntity(
+                        id = "src_${bookId}_p1",
+                        sourceId = LibrarySource.USER_BOOKS.id,
+                        categoryId = category.id,
+                        schoolOfThought = format.urduLabel,
+                        bookTitle = cleanTitle,
+                        author = meta.author,
+                        volumeAndPage = "صفحہ 1 از ${pages.size}",
+                        arabicSnippet = firstChunk,
+                        urduTranslation = firstChunk.take(500),
+                        keywordsJoined = cleanTitle.split(Regex("\\s+")).filter { it.length >= 2 }.joinToString("|"),
+                        sourceUrl = null
+                    )
+                )
+            )
+            meta.toDomain()
+        }
+    }
+
+    suspend fun addWebsiteUrlSource(
+        rawUrl: String,
+        customTitle: String = "",
+        category: BookCategory = BookCategory.FIQH
+    ): Result<LibraryBookItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalizedUrl = rawUrl.trim().let { u ->
+                when {
+                    u.startsWith("http://", ignoreCase = true) || u.startsWith("https://", ignoreCase = true) -> u
+                    else -> "https://$u"
+                }
+            }
+            require(normalizedUrl.contains('.') && normalizedUrl.length >= 10) {
+                "براہِ کرم درست ویب سائٹ لنک (URL) درج کریں"
+            }
+
+            var fetchedTitle = ""
+            var fetchedBody = ""
+            runCatching {
+                val req = okhttp3.Request.Builder()
+                    .url(normalizedUrl)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AlBaheth/1.0")
+                    .get()
+                    .build()
+                com.example.data.connectors.AppNetworkClient.fastApiClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val html = resp.body?.string().orEmpty()
+                        fetchedTitle = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                            .find(html)?.groupValues?.getOrNull(1)
+                            ?.let { stripHtmlToText(it) }
+                            ?.take(120)
+                            .orEmpty()
+                        fetchedBody = stripHtmlToText(html).take(24000)
+                    }
+                }
+            }
+
+            val hostLabel = normalizedUrl.removePrefix("https://").removePrefix("http://").removePrefix("www.").substringBefore("/")
+            val finalTitle = customTitle.trim()
+                .ifBlank { fetchedTitle }
+                .ifBlank { hostLabel }
+            val finalBody = fetchedBody.ifBlank {
+                "ویب ماخذ: $finalTitle\nلنک: $normalizedUrl\n(مکمل متن آف لائن دستیاب نہیں تھا، براہِ راست لنک بطور حوالہ محفوظ ہے)"
+            }
+            val bookId = "url_${UUID.randomUUID().toString().take(8)}"
+            val chunks = paginateTextChunks(finalBody, CHUNK_CHARS).ifEmpty { listOf(finalBody) }
+            val pages = chunks.mapIndexed { idx, chunk ->
+                val pageNum = idx + 1
+                BookPageEntity(
+                    id = "${bookId}_p_$pageNum",
+                    bookId = bookId,
+                    pageNumber = pageNum,
+                    chapterTitle = if (chunks.size == 1) finalTitle else "$finalTitle • صفحہ $pageNum",
+                    arabicText = chunk,
+                    urduText = "",
+                    volumeAndPage = "صفحہ $pageNum از ${chunks.size}",
+                    sourceUrl = normalizedUrl
+                )
+            }
+            val meta = BookMetaEntity(
+                id = bookId,
+                title = finalTitle,
+                author = hostLabel,
+                sourceId = LibrarySource.USER_BOOKS.id,
+                categoryId = category.id,
+                schoolOfThought = "ویب ماخذ",
+                totalPages = pages.size,
+                formatId = BookFormat.URL.id,
+                localFilePath = null,
+                sourceUrl = normalizedUrl,
+                isSelected = true,
+                sourceStatus = if (fetchedBody.isNotBlank()) "انڈیکس شدہ" else "لنک محفوظ"
+            )
+            dao.upsertBookMeta(meta)
+            pages.chunked(30).forEach { batch ->
+                yield()
+                dao.insertBookPages(batch)
+            }
+            val firstChunk = chunks.first().take(700)
+            dao.insertPassages(
+                listOf(
+                    PassageEntity(
+                        id = "src_${bookId}_p1",
+                        sourceId = LibrarySource.USER_BOOKS.id,
+                        categoryId = category.id,
+                        schoolOfThought = "ویب ماخذ",
+                        bookTitle = finalTitle,
+                        author = hostLabel,
+                        volumeAndPage = "ویب صفحہ",
+                        arabicSnippet = firstChunk,
+                        urduTranslation = firstChunk.take(500),
+                        keywordsJoined = finalTitle.split(Regex("\\s+")).filter { it.length >= 2 }.joinToString("|"),
+                        sourceUrl = normalizedUrl
+                    )
+                )
+            )
+            meta.toDomain()
+        }
+    }
+
+    suspend fun setBookSelected(bookId: String, isSelected: Boolean) = withContext(Dispatchers.IO) {
+        dao.updateBookSelected(bookId, isSelected)
+    }
+
+    suspend fun setAllBooksSelected(isSelected: Boolean) = withContext(Dispatchers.IO) {
+        dao.updateAllBooksSelected(isSelected)
+    }
+
+    suspend fun renameBook(bookId: String, newTitle: String) = withContext(Dispatchers.IO) {
+        val cleaned = newTitle.trim()
+        if (cleaned.isNotEmpty()) {
+            dao.renameBookTitle(bookId, cleaned)
+        }
     }
 
     private fun parseStreamedPlainTextToPages(

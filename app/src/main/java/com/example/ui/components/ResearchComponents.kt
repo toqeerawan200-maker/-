@@ -33,20 +33,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.QuestionAnswer
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -84,6 +94,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,11 +102,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.data.connectors.BookLinkSanitizer
+import com.example.data.connectors.ScholarlyTextSanitizer
 import com.example.data.model.BookCategory
 import com.example.data.model.CitationClaim
 import com.example.data.model.ConnectorStatus
 import com.example.data.model.LibraryPassage
 import com.example.data.model.LibrarySource
+import com.example.data.model.ResearchAgentMode
+import com.example.data.model.ResearchConversationItem
 import com.example.data.model.ResearchResult
 import com.example.data.model.SamplePrompt
 import com.example.data.model.SearchFilters
@@ -158,13 +172,13 @@ fun ScholarlyBannerHeader(
                 ) {
                     Column {
                         Text(
-                            text = "الباحث علمی ریسرچ",
+                            text = "الجامع علمی ریسرچ",
                             fontFamily = UrduNastaliqFontFamily,
                             fontSize = 24.sp,
                             color = Color.White
                         )
                         Text(
-                            text = "الجامع • مکتبہ شاملہ • التراث • عقائد و علمِ کلام",
+                            text = "مکتبہ شاملہ • التراث • الجامع الکبیر • عقائد و علمِ کلام",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color(0xFFF3DE9B)
                         )
@@ -277,6 +291,11 @@ fun SearchAndFiltersPanel(
     query: String,
     filters: SearchFilters,
     availableAuthors: List<String>,
+    agentMode: ResearchAgentMode = ResearchAgentMode.DEEP_TAHQIQ,
+    selectedSourceCount: Int = 0,
+    totalSourceCount: Int = 0,
+    onOpenSourcesTab: () -> Unit = {},
+    onSelectAgentMode: (ResearchAgentMode) -> Unit = {},
     onQueryChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onToggleSource: (LibrarySource) -> Unit,
@@ -335,6 +354,49 @@ fun SearchAndFiltersPanel(
                     unfocusedBorderColor = MaterialTheme.colorScheme.outline
                 )
             )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            AgentModeSelectorRow(
+                selectedMode = agentMode,
+                onSelectMode = onSelectAgentMode
+            )
+
+            if (totalSourceCount > 0) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    Surface(
+                        onClick = onOpenSourcesTab,
+                        color = VerifiedBadgeBg,
+                        shape = RoundedCornerShape(50.dp),
+                        border = BorderStroke(1.dp, VerifiedBadgeText.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("research_sources_scope_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.LibraryBooks,
+                                contentDescription = "سورسز کا انتخاب",
+                                tint = VerifiedBadgeText,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "منتخب سورسز: $selectedSourceCount / $totalSourceCount",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VerifiedBadgeText
+                            )
+                        }
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -583,18 +645,30 @@ fun LiveSourceFetchBanner(statusMessage: String) {
 @Composable
 fun GroundedResearchResultView(
     result: ResearchResult,
+    conversationTurns: List<ResearchConversationItem> = emptyList(),
+    followUpInput: String = "",
+    onFollowUpInputChange: (String) -> Unit = {},
+    onSubmitFollowUp: (String) -> Unit = {},
     onCitationClick: (CitationClaim) -> Unit,
     onPassageClick: (LibraryPassage) -> Unit,
     onOpenInReader: (LibraryPassage) -> Unit,
     onOpenAudioStudio: () -> Unit,
     onOpenVideoStudio: () -> Unit,
+    onSaveToNote: () -> Unit = {},
     onNewSearch: () -> Unit
 ) {
     val context = LocalContext.current
     val arabicFontSp = LocalArabicFontSizeSp.current
     var groupBySchool by remember { mutableStateOf(false) }
+    var reasoningExpanded by remember(result.timestampMillis) { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (conversationTurns.size > 1) {
+            ActiveConversationStrip(
+                turns = conversationTurns,
+                onNewSearch = onNewSearch
+            )
+        }
         if (!result.isFound) {
             Card(
                 modifier = Modifier
@@ -640,55 +714,10 @@ fun GroundedResearchResultView(
             return
         }
 
-        // Studio Action Buttons (Audio & Video)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Button(
-                onClick = onOpenAudioStudio,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .testTag("generate_audio_button"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary
-                )
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.GraphicEq,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("آڈیو تیار کریں", style = MaterialTheme.typography.labelLarge)
-            }
-
-            Button(
-                onClick = onOpenVideoStudio,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .testTag("generate_video_button"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary
-                )
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.MovieCreation,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("ویڈیو بنائیں", style = MaterialTheme.typography.labelLarge)
-            }
-        }
-
-        // Single Unified Scholarly Answer Card
+        // Single Unified NotebookLM-style Research Answer Document
         val clipboard = LocalClipboardManager.current
         var fullAnswerCopied by remember { mutableStateOf(false) }
+        var crossRefsExpanded by remember(result.timestampMillis) { mutableStateOf(false) }
 
         val cohesiveEssay = remember(result) {
             result.unifiedAnswerUrdu?.takeIf { it.isNotBlank() }
@@ -701,13 +730,14 @@ fun GroundedResearchResultView(
                 .testTag("unified_research_answer_card"),
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Clean NotebookLM document header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -718,38 +748,33 @@ fun GroundedResearchResultView(
                             imageVector = Icons.Filled.AutoStories,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "مستند علمی جواب و تحقیقی تجزیہ",
+                            text = "تحقیقی جواب",
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            color = VerifiedBadgeBg,
-                            shape = RoundedCornerShape(50.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        if (!result.verdictBadgeUrdu.isNullOrBlank()) {
+                            Surface(
+                                modifier = Modifier.testTag("verdict_badge_pill"),
+                                color = GoldHighlight.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(50.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CheckCircle,
-                                    contentDescription = null,
-                                    tint = VerifiedBadgeText,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "${result.claims.size} حوالہ جات",
+                                    text = result.verdictBadgeUrdu,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = VerifiedBadgeText
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                 )
                             }
                         }
@@ -758,12 +783,26 @@ fun GroundedResearchResultView(
                                 val cleanBody = StructuredAnswerFormatter.stripTrailingReferencesSection(cohesiveEssay)
                                 val fullText = buildString {
                                     appendLine(cleanBody)
-                                    appendLine()
-                                    appendLine("— ترتیب وار مستند حوالہ جات —")
-                                    result.claims.sortedBy { it.citationNumber }.forEach { c ->
-                                        val p = c.passage
-                                        val directUrl = BookLinkSanitizer.buildDirectBookQueryUrl(p.source, p.bookTitle, p.sourceUrl)
-                                        appendLine("${c.citationNumber}. ${p.bookTitle} (${p.author}، ${p.volumeAndPage}) — $directUrl")
+                                    if (result.claims.isNotEmpty()) {
+                                        appendLine()
+                                        appendLine("— ترتیب وار مستند حوالہ جات —")
+                                        result.claims.sortedBy { it.citationNumber }.forEach { c ->
+                                            val p = ScholarlyTextSanitizer.sanitizePassage(c.passage)
+                                            val (directUrl, _) = BookLinkSanitizer.resolveVerifiedBookOrPageUrl(
+                                                p.source,
+                                                p.bookTitle,
+                                                p.sourceUrl,
+                                                p.volumeAndPage
+                                            )
+                                            appendLine("${c.citationNumber}. ${p.bookTitle} (${p.author}، ${p.volumeAndPage}) — $directUrl")
+                                        }
+                                    }
+                                    if (result.groundingWebLinks.isNotEmpty()) {
+                                        appendLine()
+                                        appendLine("— ویب ذرائع —")
+                                        result.groundingWebLinks.forEachIndexed { idx, link ->
+                                            appendLine("${idx + 1}. ${link.title} — ${link.uri}")
+                                        }
                                     }
                                 }
                                 clipboard.setText(AnnotatedString(fullText))
@@ -781,220 +820,194 @@ fun GroundedResearchResultView(
                     }
                 }
 
-                HorizontalDivider(color = GoldHighlight.copy(alpha = 0.45f))
-
-                val bodyEssayForDisplay = remember(cohesiveEssay) {
-                    StructuredAnswerFormatter.stripTrailingReferencesSection(cohesiveEssay)
+                // Subtle inline metadata + collapsible reasoning trace
+                val hasReasoningTrace = !result.questionAnalysisUrdu.isNullOrBlank() ||
+                    result.searchKeywordsUsed.isNotEmpty() ||
+                    result.webSearchQueries.isNotEmpty()
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = result.agentMode.labelUrdu,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val sourceSummary = when {
+                        result.claims.isNotEmpty() -> "• ${result.claims.size} حوالہ جات"
+                        result.groundingWebLinks.isNotEmpty() -> "• ${result.groundingWebLinks.size} ویب ذرائع"
+                        else -> "• علمی تجزیہ"
+                    }
+                    Text(
+                        text = sourceSummary,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = VerifiedBadgeText
+                    )
+                    if (hasReasoningTrace) {
+                        Text(
+                            text = if (reasoningExpanded) "• طریقۂ کار چھپائیں" else "• طریقۂ کار دیکھیں",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable { reasoningExpanded = !reasoningExpanded }
+                                .testTag("reasoning_trace_toggle")
+                        )
+                    }
                 }
 
-                // Structured Urdu headings, bullet points, distinctions inside unified card
-                StructuredScholarlyAnswerBody(
-                    markdownText = bodyEssayForDisplay,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Classical Arabic primary texts section within the same unified card
-                val arabicClaims = result.claims.filter { it.passage.arabicSnippet.isNotBlank() }
-                if (arabicClaims.isNotEmpty()) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    Text(
-                        text = "اصل عربی نصوص و مستند شواہد",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                AnimatedVisibility(visible = reasoningExpanded && hasReasoningTrace) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            arabicClaims.forEachIndexed { idx, claim ->
-                                val p = claim.passage
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onCitationClick(claim) },
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = p.arabicSnippet,
-                                        fontFamily = ArabicUthmanicFontFamily,
-                                        fontSize = (arabicFontSp + 1f).sp,
-                                        lineHeight = ((arabicFontSp + 1f) * 1.85f).sp,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "[${claim.citationNumber}] ${p.bookTitle} • ${p.volumeAndPage}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                if (idx < arabicClaims.lastIndex) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                                }
-                            }
+                        if (!result.questionAnalysisUrdu.isNullOrBlank()) {
+                            Text(
+                                text = result.questionAnalysisUrdu,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        val combinedTerms = (result.searchKeywordsUsed + result.webSearchQueries)
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .take(8)
+                        if (combinedTerms.isNotEmpty()) {
+                            Text(
+                                text = "کلیدی اصطلاحات: ${combinedTerms.joinToString(" • ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
 
-                // Unified, Ordered Bibliography & Direct Verified Book-Page Links at the end of the answer
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                Text(
-                    text = "ترتیب وار مستند حوالہ جات اور متعلقہ لائبریری صفحات",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+
+                // Seamless unified written prose with inline Arabic quotes, translations & clickable [n] citations
+                val bodyEssayForDisplay = remember(cohesiveEssay) {
+                    StructuredAnswerFormatter.stripTrailingReferencesSection(cohesiveEssay)
+                }
+                StructuredScholarlyAnswerBody(
+                    markdownText = bodyEssayForDisplay,
+                    modifier = Modifier.fillMaxWidth(),
+                    claims = result.claims,
+                    onCitationClick = { citeNum ->
+                        result.claims.firstOrNull { it.citationNumber == citeNum }?.let(onCitationClick)
+                    },
+                    onOpenClaimInReader = onOpenInReader
                 )
 
-                val orderedClaims = remember(result.claims) {
-                    result.claims.sortedBy { it.citationNumber }
-                }
-                orderedClaims.forEach { claim ->
-                    val p = claim.passage
-                    val directCitationUrl = remember(p) {
-                        BookLinkSanitizer.buildDirectBookQueryUrl(p.source, p.bookTitle, p.sourceUrl)
+                // Compact borderless ordered bibliography right at the foot of the same document
+                if (result.claims.isNotEmpty()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(top = 4.dp),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                    )
+                    Text(
+                        text = "حوالہ جات",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    val orderedClaims = remember(result.claims) {
+                        result.claims.sortedBy { it.citationNumber }
                     }
-                    val compactPath = remember(directCitationUrl) {
-                        BookLinkSanitizer.compactHostPathLabel(directCitationUrl)
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("ordered_citation_card_${claim.citationNumber}"),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        orderedClaims.forEach { claim ->
+                            val p = remember(claim.passage) { ScholarlyTextSanitizer.sanitizePassage(claim.passage) }
+                            val (directCitationUrl, isExactPageVerified) = remember(p) {
+                                BookLinkSanitizer.resolveVerifiedBookOrPageUrl(
+                                    source = p.source,
+                                    bookTitle = p.bookTitle,
+                                    fallbackUrl = p.sourceUrl,
+                                    volumeAndPage = p.volumeAndPage
+                                )
+                            }
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onCitationClick(claim) }
+                                    .padding(vertical = 3.dp)
+                                    .testTag("ordered_citation_card_${claim.citationNumber}"),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.Top
                             ) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
                                     shape = CircleShape,
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(22.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(
                                             text = "${claim.citationNumber}",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onPrimary
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary
                                         )
                                     }
                                 }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = p.bookTitle,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = "مصنف: ${p.author}",
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        text = "${p.bookTitle} — ${p.author} (${p.volumeAndPage})",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    Text(
-                                        text = "حوالہ: ${p.volumeAndPage} • مکتبہ: ${p.source.urduName}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (BookLinkSanitizer.hasSpecificBookOrArticlePath(directCitationUrl)) {
-                                Text(
-                                    text = compactPath,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(directCitationUrl)))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "ایپ میں پڑھیں",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clickable { onOpenInReader(p) }
+                                                .testTag("citation_reader_open_${claim.citationNumber}")
+                                        )
+                                        if (BookLinkSanitizer.hasSpecificBookOrArticlePath(directCitationUrl)) {
+                                            Text(
+                                                text = if (isExactPageVerified) "مطلوبہ صفحہ (${p.source.urduName})" else "تصدیق شدہ کتاب (${p.source.urduName})",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier
+                                                    .clickable {
+                                                        runCatching {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(directCitationUrl)))
+                                                        }
+                                                    }
+                                                    .testTag("citation_direct_link_${claim.citationNumber}")
+                                            )
                                         }
-                                    },
-                                    modifier = Modifier.testTag("citation_direct_link_${claim.citationNumber}"),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                        contentDescription = "متعلقہ لائبریری میں کتاب کا صفحہ کھولیں",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "${p.source.urduName} میں کتاب کا صفحہ کھولیں",
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                }
-
-                                AssistChip(
-                                    onClick = { onCitationClick(claim) },
-                                    modifier = Modifier.testTag("citation_badge_${claim.citationNumber}"),
-                                    label = { Text("تفصیل و عربی عبارت", style = MaterialTheme.typography.labelMedium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Filled.AutoStories,
-                                            contentDescription = "حوالہ کی تفصیل",
-                                            modifier = Modifier.size(15.dp)
+                                        Text(
+                                            text = "عبارت",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .clickable { onCitationClick(claim) }
+                                                .testTag("citation_badge_${claim.citationNumber}")
                                         )
                                     }
-                                )
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        // Google Search Grounding Attributions
-        if (result.groundingWebLinks.isNotEmpty()) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Filled.Public,
-                            contentDescription = "گوگل سرچ گراؤنڈنگ",
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "لائیو گوگل سرچ گراؤنڈنگ ویب ذرائع",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
+                // Inline web source strip inside the same answer sheet
+                if (result.groundingWebLinks.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+                    Text(
+                        text = "متصل ویب ذرائع",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         result.groundingWebLinks.forEach { link ->
                             AssistChip(
@@ -1007,7 +1020,8 @@ fun GroundedResearchResultView(
                                     Text(
                                         text = link.title,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelMedium
                                     )
                                 },
                                 leadingIcon = {
@@ -1021,87 +1035,460 @@ fun GroundedResearchResultView(
                         }
                     }
                 }
-            }
-        }
 
-        // Cross-Reference Grouping Section
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "کراس ریفرنس درجہ بندی",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !groupBySchool,
-                    onClick = { groupBySchool = false },
-                    label = { Text("بلحاظ کتاب") }
-                )
-                FilterChip(
-                    selected = groupBySchool,
-                    onClick = { groupBySchool = true },
-                    label = { Text("بلحاظ مکتبِ فکر") }
-                )
-            }
-        }
-
-        val groupedMap = if (groupBySchool) result.groupedBySchool else result.groupedByBook
-        groupedMap.forEach { (groupTitle, passages) ->
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                )
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                // Optional collapsible cross-reference grouping inside the same document
+                val groupedMap = if (groupBySchool) result.groupedBySchool else result.groupedByBook
+                if (groupedMap.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { crossRefsExpanded = !crossRefsExpanded }
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "بلحاظ کتاب و مکتبِ فکر دیکھیں",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                         Icon(
-                            imageVector = Icons.Filled.LibraryBooks,
+                            imageVector = if (crossRefsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "$groupTitle (${passages.size})",
-                            style = MaterialTheme.typography.titleMedium
-                        )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    passages.forEach { passage ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onPassageClick(passage) }
-                                .padding(vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${passage.source.urduName} • ${passage.volumeAndPage}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary
+                    AnimatedVisibility(visible = crossRefsExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = !groupBySchool,
+                                    onClick = { groupBySchool = false },
+                                    label = { Text("بلحاظ کتاب") }
                                 )
-                                Text(
-                                    text = passage.author,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                FilterChip(
+                                    selected = groupBySchool,
+                                    onClick = { groupBySchool = true },
+                                    label = { Text("بلحاظ مکتبِ فکر") }
                                 )
                             }
-                            Text(
-                                text = "مکمل عبارت دیکھیں",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.secondary
+                            groupedMap.forEach { (groupTitle, passages) ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "$groupTitle (${passages.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    passages.forEach { passage ->
+                                        Text(
+                                            text = "• ${passage.source.urduName} — ${passage.volumeAndPage} (${passage.author})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { onPassageClick(passage) }
+                                                .padding(vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact single-row action strip directly below the answer sheet
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onSaveToNote,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("save_answer_to_note_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.NoteAdd,
+                    contentDescription = "نوٹ میں محفوظ کریں",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("نوٹ", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+            }
+
+            OutlinedButton(
+                onClick = onOpenAudioStudio,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("generate_audio_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.GraphicEq,
+                    contentDescription = "آڈیو تیار کریں",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("آڈیو", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+            }
+
+            OutlinedButton(
+                onClick = onOpenVideoStudio,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("generate_video_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.MovieCreation,
+                    contentDescription = "ویڈیو بنائیں",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("ویڈیو", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        // Clickable AI-Suggested Follow-up Questions
+        if (result.followUpQuestions.isNotEmpty()) {
+            FollowUpSuggestionsSection(
+                questions = result.followUpQuestions,
+                onSelectQuestion = onSubmitFollowUp
+            )
+        }
+
+        // Inline Multi-Turn Follow-up Composer
+        FollowUpComposerCard(
+            input = followUpInput,
+            onInputChange = onFollowUpInputChange,
+            onSubmit = {
+                val trimmed = followUpInput.trim()
+                if (trimmed.isNotEmpty()) onSubmitFollowUp(trimmed)
+            },
+            onNewSearch = onNewSearch
+        )
+    }
+}
+
+private fun agentModeIcon(mode: ResearchAgentMode) = when (mode) {
+    ResearchAgentMode.FAST -> Icons.Filled.Bolt
+    ResearchAgentMode.DEEP_TAHQIQ -> Icons.Filled.Psychology
+    ResearchAgentMode.COMPARATIVE -> Icons.AutoMirrored.Filled.CompareArrows
+}
+
+@Composable
+private fun AgentModeSelectorRow(
+    selectedMode: ResearchAgentMode,
+    onSelectMode: (ResearchAgentMode) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ResearchAgentMode.entries.forEach { mode ->
+                val isSelected = mode == selectedMode
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { onSelectMode(mode) },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("agent_mode_${mode.id}"),
+                    label = {
+                        Text(
+                            text = mode.labelUrdu,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = agentModeIcon(mode),
+                            contentDescription = mode.labelUrdu,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                    )
+                )
+            }
+        }
+        Text(
+            text = selectedMode.subtitleUrdu,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun ActiveConversationStrip(
+    turns: List<ResearchConversationItem>,
+    onNewSearch: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("active_conversation_strip"),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Filled.QuestionAnswer,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "فعال تحقیقی مکالمہ (${turns.size} سوالات)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                TextButton(
+                    onClick = onNewSearch,
+                    modifier = Modifier.testTag("new_conversation_strip_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("نئی بحث", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                turns.forEachIndexed { idx, turn ->
+                    Surface(
+                        color = if (idx == turns.lastIndex) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        shape = RoundedCornerShape(50.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                        )
+                    ) {
+                        Text(
+                            text = "${idx + 1}. ${turn.userQuery}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FollowUpSuggestionsSection(
+    questions: List<String>,
+    onSelectQuestion: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("follow_up_suggestions_card"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f)
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.QuestionAnswer,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "مزید تحقیقی سوالات",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            questions.forEachIndexed { idx, question ->
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectQuestion(question) }
+                        .testTag("follow_up_chip_$idx"),
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = question,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "یہ سوال پوچھیں",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FollowUpComposerCard(
+    input: String,
+    onInputChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onNewSearch: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("follow_up_composer_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "اسی موضوع پر مزید سوال پوچھیں",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            OutlinedTextField(
+                value = input,
+                onValueChange = onInputChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("follow_up_input"),
+                placeholder = {
+                    Text(
+                        text = "وضاحت، دلیل یا مختلف مذہب کا موقف پوچھیں…",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                trailingIcon = {
+                    if (input.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onInputChange("") },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Clear,
+                                contentDescription = "تحریر صاف کریں"
                             )
                         }
                     }
+                },
+                maxLines = 3,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { onSubmit() }),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                )
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onSubmit,
+                    enabled = input.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("follow_up_send_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("جاری سوال بھیجیں", style = MaterialTheme.typography.labelLarge)
+                }
+                OutlinedButton(
+                    onClick = onNewSearch,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("new_search_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("نئی بحث", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -1119,6 +1506,15 @@ fun CitationDetailDialog(
     val context = LocalContext.current
     val arabicFontSp = LocalArabicFontSizeSp.current
     var copied by remember { mutableStateOf(false) }
+    val cleanPassage = remember(passage) { ScholarlyTextSanitizer.sanitizePassage(passage) }
+    val (directPassageUrl, isExactPage) = remember(cleanPassage) {
+        BookLinkSanitizer.resolveVerifiedBookOrPageUrl(
+            source = cleanPassage.source,
+            bookTitle = cleanPassage.bookTitle,
+            fallbackUrl = cleanPassage.sourceUrl,
+            volumeAndPage = cleanPassage.volumeAndPage
+        )
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -1144,44 +1540,46 @@ fun CitationDetailDialog(
                         )
                     }
                     Text(
-                        text = passage.source.urduName,
+                        text = cleanPassage.source.urduName,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.secondary
                     )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
-                Text(text = passage.bookTitle, style = MaterialTheme.typography.headlineSmall)
+                Text(text = cleanPassage.bookTitle, style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    text = "مصنف: ${passage.author}",
+                    text = "مصنف: ${cleanPassage.author}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "حوالہ: ${passage.volumeAndPage} • ${passage.schoolOfThought}",
+                    text = "حوالہ: ${cleanPassage.volumeAndPage} • ${cleanPassage.schoolOfThought}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text(
-                        text = passage.arabicSnippet,
-                        fontFamily = ArabicUthmanicFontFamily,
-                        fontSize = (arabicFontSp + 2f).sp,
-                        lineHeight = ((arabicFontSp + 2f) * 1.8f).sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp)
-                    )
+                if (cleanPassage.arabicSnippet.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(
+                            text = cleanPassage.arabicSnippet,
+                            fontFamily = ArabicUthmanicFontFamily,
+                            fontSize = (arabicFontSp + 2f).sp,
+                            lineHeight = ((arabicFontSp + 2f) * 1.8f).sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = passage.urduTranslation,
+                    text = cleanPassage.urduTranslation,
                     style = MaterialTheme.typography.bodyLarge
                 )
 
@@ -1191,33 +1589,32 @@ fun CitationDetailDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (onOpenInReader != null) {
-                        TextButton(onClick = { onOpenInReader(passage) }) {
+                        TextButton(onClick = { onOpenInReader(cleanPassage) }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.MenuBook,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("ریڈر میں کھولیں")
+                            Text("صفحہ ریڈر میں")
                         }
                     }
-                    val directPassageUrl = remember(passage) {
-                        BookLinkSanitizer.buildDirectBookQueryUrl(passage.source, passage.bookTitle, passage.sourceUrl)
-                    }
-                    TextButton(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(directPassageUrl)))
+                    if (BookLinkSanitizer.hasSpecificBookOrArticlePath(directPassageUrl)) {
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(directPassageUrl)))
+                                }
                             }
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isExactPage) "مطلوبہ صفحہ کھولیں" else "تصدیق شدہ کتاب")
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("براہِ راست کتاب کھولیں")
                     }
                 }
 
@@ -1228,7 +1625,7 @@ fun CitationDetailDialog(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            val fullCitation = "${passage.bookTitle} (${passage.author}، ${passage.volumeAndPage})\n${passage.arabicSnippet}\n${passage.urduTranslation}"
+                            val fullCitation = "${cleanPassage.bookTitle} (${cleanPassage.author}، ${cleanPassage.volumeAndPage})\n${cleanPassage.arabicSnippet}\n${cleanPassage.urduTranslation}"
                             clipboard.setText(AnnotatedString(fullCitation))
                             copied = true
                         },

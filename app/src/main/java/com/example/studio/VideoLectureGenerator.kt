@@ -54,15 +54,55 @@ class VideoLectureGenerator(private val context: Context) {
 
     fun buildScenes(result: ResearchResult): List<VideoSlideScene> {
         if (!result.isFound) return emptyList()
-        return result.claims.mapIndexed { idx, claim ->
-            val p = claim.passage
+        if (result.claims.isNotEmpty()) {
+            return result.claims.mapIndexed { idx, claim ->
+                val p = claim.passage
+                VideoSlideScene(
+                    index = idx,
+                    headerTitle = "${p.source.urduName} • ${p.category.urduName} • حوالہ ${claim.citationNumber}",
+                    arabicText = p.arabicSnippet,
+                    urduExplanation = p.urduTranslation,
+                    citationBadge = "${p.bookTitle} — ${p.author} (${p.volumeAndPage})",
+                    subtitleText = p.urduTranslation.take(140) + if (p.urduTranslation.length > 140) "…" else "",
+                    durationSeconds = 4
+                )
+            }
+        }
+
+        val cleanLines = result.unifiedAnswerUrdu.orEmpty()
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("---") }
+        if (cleanLines.isEmpty()) return emptyList()
+
+        val sections = mutableListOf<Pair<String, String>>()
+        var currentTitle = "علمی و تحقیقی تجزیہ"
+        val bodyBuf = StringBuilder()
+        for (line in cleanLines) {
+            if (line.startsWith("## ") || line.startsWith("### ")) {
+                if (bodyBuf.isNotBlank()) {
+                    sections.add(currentTitle to bodyBuf.toString().trim())
+                    bodyBuf.clear()
+                }
+                currentTitle = line.removePrefix("### ").removePrefix("## ").trim()
+            } else {
+                val cleaned = line.removePrefix("- ").removePrefix("* ").replace("**", "")
+                if (bodyBuf.isNotEmpty()) bodyBuf.append(' ')
+                bodyBuf.append(cleaned)
+            }
+        }
+        if (bodyBuf.isNotBlank()) {
+            sections.add(currentTitle to bodyBuf.toString().trim())
+        }
+
+        return sections.take(6).mapIndexed { idx, (title, body) ->
             VideoSlideScene(
                 index = idx,
-                headerTitle = "${p.source.urduName} • ${p.category.urduName} • حوالہ ${claim.citationNumber}",
-                arabicText = p.arabicSnippet,
-                urduExplanation = p.urduTranslation,
-                citationBadge = "${p.bookTitle} — ${p.author} (${p.volumeAndPage})",
-                subtitleText = p.urduTranslation.take(140) + if (p.urduTranslation.length > 140) "…" else "",
+                headerTitle = "الجامع علمی تجزیہ • $title",
+                arabicText = result.query,
+                urduExplanation = body.take(280),
+                citationBadge = result.groundingWebLinks.firstOrNull()?.title ?: "تحقیقی و استدلالی موقف",
+                subtitleText = body.take(140) + if (body.length > 140) "…" else "",
                 durationSeconds = 4
             )
         }
@@ -78,7 +118,7 @@ class VideoLectureGenerator(private val context: Context) {
         }
 
         val studioDir = File(context.filesDir, "studio").apply { mkdirs() }
-        val fileName = "AlBaheth_Lecture_${if (format == VideoAspectFormat.YOUTUBE_16_9) "16x9" else "9x16"}_${System.currentTimeMillis()}.mp4"
+        val fileName = "AlJami_Lecture_${if (format == VideoAspectFormat.YOUTUBE_16_9) "16x9" else "9x16"}_${System.currentTimeMillis()}.mp4"
         val outFile = File(studioDir, fileName)
 
         val amiriTypeface = ResourcesCompat.getFont(context, R.font.amiri) ?: Typeface.SERIF
